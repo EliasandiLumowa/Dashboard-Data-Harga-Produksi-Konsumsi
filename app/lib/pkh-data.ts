@@ -117,22 +117,8 @@ function makePriceRows(
   }));
 }
 
-function makeEmptyProdRows(
-  cabaiRawit2026?: MonthlyValues,
-  cabaiNote?: string
-): CommodityRow[] {
+function makeEmptyProdRows(): CommodityRow[] {
   return COMMODITIES.map((c) => {
-    if (c.id === "cabai-rawit" && cabaiRawit2026) {
-      return {
-        no: c.no,
-        commodityId: c.id,
-        commodityName: c.name,
-        unit: "kuintal",
-        values: { ...cabaiRawit2026 },
-        source: "Sipedas (Lampiran Cabai Rawit)",
-        note: cabaiNote,
-      };
-    }
     const hasKuintalUnit = [
       "cabai-rawit",
       "tomat",
@@ -154,161 +140,6 @@ function makeEmptyProdRows(
     };
   });
 }
-
-const CABAI_RAWIT_COMPARISON: CabaiRawitComparisonRow[] = [
-  {
-    regionId: "bolaang-mongondow",
-    regionName: "Kabupaten Bolaang Mongondow",
-    topoName: "Bolaang Mongondow",
-    level: "kabkot",
-    values2025: mv([87.12, 85.25, 153.25, 194, 163, 183.2, 139.5, 175, 143.4, 175, 153, 195.1]),
-    total2025: 1846.82,
-    values2026: mv([3760.12, 3152.7, 3215.56, 869, 2167, 1097, 1558, 1468.5, 397.9, 180.5, 47, null]),
-    total2026: 17913.28,
-  },
-  {
-    regionId: "minahasa",
-    regionName: "Kabupaten Minahasa",
-    topoName: "Minahasa",
-    level: "kabkot",
-    values2025: mv([1256.33, 1609.3, 1357.03, 1465.4, 1020.85, 5282.63, 1959.43, 884, 4171.2, 696.2, 898.5, 1577.15]),
-    total2025: 22178.02,
-    values2026: mv([977.7, 986.75, 1084.14, 1637.11, 1845.45, 2365.04, 1287.34, 1567.41, 1778.1, 673.2, 220, null]),
-    total2026: 14422.24,
-  },
-  {
-    regionId: "kep-sangihe",
-    regionName: "Kabupaten Kepulauan Sangihe",
-    topoName: "Kepulauan Sangihe",
-    level: "kabkot",
-    values2025: mv([32.5, 23.5, 43, 13.8, 15.5, 18.3, 48, 28.1, 29, 94, 26.5, 40.32]),
-    total2025: 412.52,
-    values2026: mv([68.3, 49.44, 51.08, 192.57, 63.4, 53.3, 50.85, 25.05, 138.4, 32.15, 0, null]),
-    total2026: 724.54,
-  },
-  {
-    regionId: "kep-talaud",
-    regionName: "Kabupaten Kepulauan Talaud",
-    topoName: "Kepulauan Talaud",
-    level: "kabkot",
-    values2025: mv([441, 384, 324, 372, 399, 426, 447, 444, 459, 474, 492, 453]),
-    total2025: 5115,
-    values2026: mv([56, 39.2, 52, 609, 56.5, 43, 28, 54.6, 103.2, 27.2, 52.7, null]),
-    total2026: 1121.4,
-  },
-  {
-    regionId: "minahasa-selatan",
-    regionName: "Kabupaten Minahasa Selatan",
-    topoName: "Minahasa Selatan",
-    level: "kabkot",
-    values2025: mv([3501.9, 2791.78, 5953.47, 5023, 3921.1, 3230.18, 3207.78, 3634.82, 3224.28, 3236.5, 4827, 2863.1]),
-    total2025: 45414.91,
-    values2026: mv([4910.4, 4162.45, 3919.11, 5407.6, 6249.44, 7675.02, 5285.42, 6545, 4803.36, 3876.7, 4052.7, null]),
-    total2026: 56887.2,
-  },
-  {
-    regionId: "minahasa-utara",
-    regionName: "Kabupaten Minahasa Utara",
-    topoName: "Minahasa Utara",
-    level: "kabkot",
-    values2025: mv([354.89, 319.35, 226.2, 207.5, 280.83, 360.95, 139.27, 282.81, 173.2, 184.06, 140.33, 131.33]),
-    total2025: 2800.72,
-    values2026: mv([1458.28, 570.05, 551.22, 980.3, 1005.98, 1031.1, 967.34, 277.03, 643.33, 109.75, 0, null]),
-    total2026: 7594.38,
-  },
-  {
-    regionId: "bolaang-mongondow-utara",
-    regionName: "Kabupaten Bolaang Mongondow Utara",
-    topoName: "Bolaang Mongondow Utara",
-    level: "kabkot",
-    values2025: mv([3.5, 1, 12.54, 18.5, 19.28, 15.57, 43.47, 8.48, 15.12, 52.97, 68.63, 13.14]),
-    total2025: 272.2,
-    values2026: mv([63.7, 39.85, 57.55, 6, 2, 1.91, 19.06, 5, 8.02, 6.1, 7, null]),
-    total2026: 216.19,
-  },
-  {
-    regionId: "kep-sitaro",
-    regionName: "Kabupaten Kepulauan Siau Tagulandang Biaro",
-    topoName: "Siau Tagulandang Biaro",
-    level: "kabkot",
-    values2025: mv([13.1, 13.8, 11.9, 12.22, 10.4, 10, 9.35, 7.9, 8.4, 8.7, 8.6, 7.6]),
-    total2025: 121.97,
-    values2026: mv([11.9, 11.4, 21, 27.1, 22.6, 30.95, 21, 9, 7, 7.43, 2.5, null]),
-    total2026: 171.88,
-  },
-  {
-    regionId: "minahasa-tenggara",
-    regionName: "Kabupaten Minahasa Tenggara",
-    topoName: "Minahasa Tenggara",
-    level: "kabkot",
-    values2025: mv([239.3, 185.75, 282.05, 410.05, 451.05, 402.3, 401.3, 405.8, 387.1, 450.6, 301.3, 302.95]),
-    total2025: 4219.55,
-    values2026: mv([832.93, 506, 387.85, 442.62, 415, 692.57, 635.12, 437.8, 251.97, 305.85, 62.65, null]),
-    total2026: 4970.36,
-  },
-  {
-    regionId: "bolaang-mongondow-selatan",
-    regionName: "Kabupaten Bolaang Mongondow Selatan",
-    topoName: "Bolaang Mongondow Selatan",
-    level: "kabkot",
-    values2025: mv([1146, 811, 547, 796, 1018, 978, 1075, 1319, 1502, 602, 553, 468]),
-    total2025: 10815,
-    values2026: mv([579, 566, 481, 921.5, 917, 991, 1149.82, 1043.74, 1204.88, 912.88, 615.2, null]),
-    total2026: 9382.02,
-  },
-  {
-    regionId: "bolaang-mongondow-timur",
-    regionName: "Kabupaten Bolaang Mongondow Timur",
-    topoName: "Bolaang Mongondow Timur",
-    level: "kabkot",
-    values2025: mv([1231.16, 1499.75, 1105.08, 802.26, 1391.02, 1186.5, 815.64, 868.18, 1270.64, 1213.74, 1312.88, 1189.35]),
-    total2025: 13886.2,
-    values2026: mv([280.34, 238.14, 551.26, 692.61, 4227.67, 8057.59, 6872.6, 6259.2, 918.1, 811.1, 0, null]),
-    total2026: 28908.61,
-  },
-  {
-    regionId: "manado",
-    regionName: "Kota Manado",
-    topoName: "Manado",
-    level: "kabkot",
-    values2025: mv([88.6, 163.5, 112, 105.2, 115, 115, 119.25, 107.84, 102.7, 106.5, 98.4, 71]),
-    total2025: 1304.99,
-    values2026: mv([76.2, 60, 100, 80.8, 150.2, 166.5, 85.75, 95, 81.5, 80, 0, null]),
-    total2026: 975.95,
-  },
-  {
-    regionId: "bitung",
-    regionName: "Kota Bitung",
-    topoName: "Bitung",
-    level: "kabkot",
-    values2025: mv([162.25, 147.65, 140.15, 127, 150, 149, 142.9, 169, 170.7, 289.2, 346.2, 352.2]),
-    total2025: 2346.25,
-    values2026: mv([284, 260.7, 246.2, 238.4, 338.55, 252.8, 150.5, 50, 3.08, 2.82, 0, null]),
-    total2026: 1827.05,
-  },
-  {
-    regionId: "tomohon",
-    regionName: "Kota Tomohon",
-    topoName: "Tomohon",
-    level: "kabkot",
-    values2025: mv([1264.74, 1187.74, 1210.5, 1285.8, 1686.58, 1105.1, 1144.4, 1117.2, 1075.14, 1070.76, 1061.52, 1163.7]),
-    total2025: 14373.18,
-    values2026: mv([1026.06, 1119.26, 1059.54, 1252.34, 1349.04, 1368.94, 1384.58, 1364.08, 581.65, 394.1, 0, null]),
-    total2026: 10899.59,
-  },
-  {
-    regionId: "kotamobagu",
-    regionName: "Kota Kotamobagu",
-    topoName: "Kotamobagu",
-    level: "kabkot",
-    values2025: mv([267.5, 272.5, 102.66, 38, 134.87, 153.62, 103.9, 54.41, 74.14, 65.35, 128.66, 166.64]),
-    total2025: 1562.25,
-    values2026: mv([130.25, 111, 49.08, 34.5, 59.58, 56.5, 52.5, 21.55, 22.4, 19.92, 0, null]),
-    total2026: 557.28,
-  },
-];
-
-const cabaiById = new Map(CABAI_RAWIT_COMPARISON.map((r) => [r.regionId, r]));
 
 const PRIMARY_13_PROD_REGIONS: {
   regionId: string;
@@ -341,6 +172,20 @@ const EXTRA_2_PROD_REGIONS: {
   { regionId: "bolaang-mongondow-selatan", regionName: "Bolaang Mongondow Selatan", displayName: "Kabupaten Bolaang Mongondow Selatan", topoName: "Bolaang Mongondow Selatan" },
 ];
 
+const EMPTY_CABAI_RAWIT_COMPARISON: CabaiRawitComparisonRow[] = [
+  ...PRIMARY_13_PROD_REGIONS,
+  ...EXTRA_2_PROD_REGIONS,
+].map((reg) => ({
+  regionId: reg.regionId,
+  regionName: reg.displayName,
+  topoName: reg.topoName,
+  level: "kabkot",
+  values2025: emptyMv(),
+  total2025: 0,
+  values2026: emptyMv(),
+  total2026: 0,
+}));
+
 const produksiKabkotBlocks: RegionBlock[] = [
   ...PRIMARY_13_PROD_REGIONS.map((reg) => ({
     regionId: reg.regionId,
@@ -349,10 +194,7 @@ const produksiKabkotBlocks: RegionBlock[] = [
     level: "kabkot" as const,
     topoName: reg.topoName,
     isPrimaryList: true,
-    rows: makeEmptyProdRows(
-      cabaiById.get(reg.regionId)?.values2026,
-      "Cabai Rawit 2026 bersumber dari lampiran data Produksi Cabai Rawit; komoditas lainnya menunggu kelengkapan sheet."
-    ),
+    rows: makeEmptyProdRows(),
   })),
   ...EXTRA_2_PROD_REGIONS.map((reg) => ({
     regionId: reg.regionId,
@@ -361,16 +203,13 @@ const produksiKabkotBlocks: RegionBlock[] = [
     level: "kabkot" as const,
     topoName: reg.topoName,
     isPrimaryList: false,
-    rows: makeEmptyProdRows(
-      cabaiById.get(reg.regionId)?.values2026,
-      "Wilayah tambahan dari lampiran Produksi Cabai Rawit 2026 (melengkapi cakupan 15 Kab/Kota Sulawesi Utara pada peta tematik)."
-    ),
+    rows: makeEmptyProdRows(),
   })),
 ];
 
 export const INITIAL_PKH_DATASET: PkhDataset = {
   title: "10 Komoditas Pendorong Inflasi — Sulawesi Utara 2026",
-  updatedAt: "2026-12-02",
+  updatedAt: "2026-12-03",
   harga: {
     provinsi: {
       regionId: "sulawesi-utara",
@@ -567,7 +406,7 @@ export const INITIAL_PKH_DATASET: PkhDataset = {
       ],
     },
     kabkot: produksiKabkotBlocks,
-    cabaiRawitComparison: CABAI_RAWIT_COMPARISON,
+    cabaiRawitComparison: EMPTY_CABAI_RAWIT_COMPARISON,
   },
   konsumsi: {
     provinsi: {

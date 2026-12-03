@@ -8,10 +8,44 @@ import {
   PkhDataset,
   RegionBlock,
 } from "./pkh-types";
-import { getSum, parseLocalizedNumber } from "./pkh-utils";
+import {
+  createEmptyMonthlyValues,
+  getSum,
+  parseLocalizedNumber,
+} from "./pkh-utils";
 
-function cloneDataset(ds: PkhDataset): PkhDataset {
-  return JSON.parse(JSON.stringify(ds)) as PkhDataset;
+function createBlankDatasetFromTemplate(template: PkhDataset): PkhDataset {
+  const cloned = JSON.parse(JSON.stringify(template)) as PkhDataset;
+
+  const clearBlock = (block: RegionBlock) => {
+    block.rows.forEach((row) => {
+      row.values = createEmptyMonthlyValues();
+      row.valuesByYear = {};
+      if (row.note && !row.note.toLowerCase().includes("tidak ada produksi")) {
+        delete row.note;
+      }
+      if (row.source && row.source.toLowerCase().includes("lampiran")) {
+        delete row.source;
+      }
+    });
+  };
+
+  clearBlock(cloned.harga.provinsi);
+  cloned.harga.kabkot.forEach(clearBlock);
+
+  clearBlock(cloned.produksi.provinsi);
+  cloned.produksi.kabkot.forEach(clearBlock);
+
+  cloned.produksi.cabaiRawitComparison.forEach((item) => {
+    item.values2025 = createEmptyMonthlyValues();
+    item.values2026 = createEmptyMonthlyValues();
+    item.total2025 = 0;
+    item.total2026 = 0;
+  });
+
+  clearBlock(cloned.konsumsi.provinsi);
+
+  return cloned;
 }
 
 function normalizeText(val: unknown): string {
@@ -19,6 +53,10 @@ function normalizeText(val: unknown): string {
     .trim()
     .toLowerCase()
     .replace(/\s+/g, " ");
+}
+
+function stripRegionPrefix(text: string): string {
+  return text.replace(/^(kabupaten|kab\.?|kota)\s+/i, "").trim();
 }
 
 function parseSheetCellNumber(raw: unknown): number | null {
@@ -31,7 +69,6 @@ function parseSheetCellNumber(raw: unknown): number | null {
     .trim();
   if (!cleaned || cleaned === "-" || cleaned === "—") return null;
 
-  // Tangani pemisah ribuan titik tanpa koma (mis. "33.768" atau "141.538")
   if (/^-?\d{1,3}(\.\d{3})+$/.test(cleaned)) {
     const n = Number(cleaned.replace(/\./g, ""));
     return Number.isFinite(n) ? n : null;
@@ -80,15 +117,18 @@ function matchRegionId(
     return "sulawesi-utara";
   }
 
+  const sClean = stripRegionPrefix(s);
+
   for (const reg of candidates) {
     const aliases = [
       normalizeText(reg.regionName),
       normalizeText(reg.displayName),
       normalizeText(reg.topoName ?? ""),
-      normalizeText(reg.displayName.replace(/^(kabupaten|kota)\s+/i, "")),
+      stripRegionPrefix(normalizeText(reg.regionName)),
+      stripRegionPrefix(normalizeText(reg.displayName)),
     ].filter(Boolean);
 
-    if (aliases.some((a) => s === a)) {
+    if (aliases.some((a) => s === a || sClean === a)) {
       return reg.regionId;
     }
   }
@@ -210,74 +250,6 @@ function parseSheetBlocks(
   return updatedRegions;
 }
 
-function parseCabaiAttachmentSheet(
-  sheetRows: unknown[][],
-  dataset: PkhDataset
-): boolean {
-  let activeYear: 2025 | 2026 | null = null;
-  let monthCols: Partial<Record<MonthKey, number>> = {};
-  let updated = false;
-
-  for (const row of sheetRows) {
-    const firstCell = normalizeText(row[0]);
-    if (firstCell === "2025") {
-      activeYear = 2025;
-      monthCols = {};
-      continue;
-    }
-    if (firstCell === "2026") {
-      activeYear = 2026;
-      monthCols = {};
-      continue;
-    }
-
-    const detected = detectMonthColumns(row);
-    if (Object.keys(detected).length >= 6) {
-      monthCols = detected;
-      continue;
-    }
-
-    if (!activeYear || Object.keys(monthCols).length === 0) continue;
-
-    const regionId = matchRegionId(row[0], dataset.produksi.kabkot);
-    if (!regionId) continue;
-
-    const compRow = dataset.produksi.cabaiRawitComparison.find(
-      (c) => c.regionId === regionId
-    );
-    if (!compRow) continue;
-
-    const targetValues =
-      activeYear === 2025 ? compRow.values2025 : compRow.values2026;
-
-    for (const mk of MONTH_KEYS) {
-      const colIdx = monthCols[mk];
-      if (colIdx !== undefined) {
-        targetValues[mk] = parseSheetCellNumber(row[colIdx]);
-      }
-    }
-
-    const computedSum = getSum(targetValues) ?? 0;
-    if (activeYear === 2025) {
-      compRow.total2025 = computedSum;
-    } else {
-      compRow.total2026 = computedSum;
-      const kabBlock = dataset.produksi.kabkot.find(
-        (k) => k.regionId === regionId
-      );
-      const cabaiRow = kabBlock?.rows.find(
-        (r) => r.commodityId === "cabai-rawit"
-      );
-      if (cabaiRow) {
-        cabaiRow.values = { ...targetValues };
-      }
-    }
-    updated = true;
-  }
-
-  return updated;
-}
-
 export function parseWorkbookBufferToDataset(
   buffer: ArrayBuffer,
   baseDataset: PkhDataset = INITIAL_PKH_DATASET
@@ -286,7 +258,7 @@ export function parseWorkbookBufferToDataset(
   summary: string[];
 } {
   const workbook = XLSX.read(buffer, { type: "array" });
-  const next = cloneDataset(baseDataset);
+  const next = createBlankDatasetFromTemplate(baseDataset);
   const summary: string[] = [];
 
   for (const sheetName of workbook.SheetNames) {
@@ -297,33 +269,40 @@ export function parseWorkbookBufferToDataset(
       defval: null,
     });
 
-    const lower = sheetName.toLowerCase();
-    if (lower.includes("harga")) {
+    const lower = sheetName.trim().toLowerCase();
+    if (lower === "harga") {
       const blocks = [next.harga.provinsi, ...next.harga.kabkot];
       const count = parseSheetBlocks(rows, blocks, next.harga.provinsi);
       summary.push(`Sheet "${sheetName}": ${count} blok wilayah Harga diproses`);
-    } else if (lower.includes("produksi")) {
+    } else if (lower === "produksi") {
       const blocks = [next.produksi.provinsi, ...next.produksi.kabkot];
       const count = parseSheetBlocks(rows, blocks, next.produksi.provinsi);
       summary.push(
         `Sheet "${sheetName}": ${count} blok wilayah Produksi diproses`
       );
-    } else if (lower.includes("konsumsi")) {
+    } else if (lower === "konsumsi") {
       const count = parseSheetBlocks(
         rows,
         [next.konsumsi.provinsi],
         next.konsumsi.provinsi
       );
       summary.push(`Sheet "${sheetName}": ${count} blok Konsumsi diproses`);
-    } else if (lower.includes("sheet4") || lower.includes("cabai")) {
-      const ok = parseCabaiAttachmentSheet(rows, next);
-      if (ok) {
-        summary.push(
-          `Sheet "${sheetName}": Lampiran Cabai Rawit 2025–2026 disinkronkan`
-        );
-      }
     }
   }
+
+  // Sinkronkan ringkasan 2026 Cabai Rawit murni dari baris Kab/Kota pada sheet Produksi
+  next.produksi.cabaiRawitComparison.forEach((comp) => {
+    const kabBlock = next.produksi.kabkot.find(
+      (k) => k.regionId === comp.regionId
+    );
+    const cabaiRow = kabBlock?.rows.find(
+      (r) => r.commodityId === "cabai-rawit"
+    );
+    if (cabaiRow) {
+      comp.values2026 = { ...cabaiRow.values };
+      comp.total2026 = getSum(cabaiRow.values) ?? 0;
+    }
+  });
 
   next.updatedAt = new Date().toISOString().slice(0, 10);
   return { dataset: next, summary };

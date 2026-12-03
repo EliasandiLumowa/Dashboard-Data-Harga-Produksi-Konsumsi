@@ -184,7 +184,7 @@ export default function ProduksiSection({
         const comp = dataset.produksi.cabaiRawitComparison.find(
           (c) => c.regionId === reg.regionId
         );
-        val = comp ? comp.total2025 : null;
+        val = comp && comp.total2025 > 0 ? comp.total2025 : null;
       } else {
         const row = reg.rows.find((r) => r.commodityId === mapCommodityId);
         if (row) {
@@ -238,10 +238,11 @@ export default function ProduksiSection({
 
   const provTotalForSelected = useMemo(() => {
     if (mapCommodityId === "cabai-rawit" && mapPeriod === "total2025") {
-      return dataset.produksi.cabaiRawitComparison.reduce(
+      const sum2025 = dataset.produksi.cabaiRawitComparison.reduce(
         (acc, c) => acc + c.total2025,
         0
       );
+      return sum2025 > 0 ? sum2025 : null;
     }
     const provRow = dataset.produksi.provinsi.rows.find(
       (r) => r.commodityId === mapCommodityId
@@ -326,8 +327,7 @@ export default function ProduksiSection({
                 Level 2 — 15 Kabupaten / Kota :
               </span>
               <span className="text-[11px] text-slate-400">
-                Cabai Rawit 2026 sudah terisi penuh dari lampiran; komoditas lain
-                menunggu kelengkapan
+                Menampilkan data riil sesuai sheet Produksi pada sumber data aktif
               </span>
             </div>
             <div className="flex flex-wrap gap-1.5">
@@ -437,14 +437,14 @@ export default function ProduksiSection({
             <div>
               <span className="font-semibold">
                 Rincian Kabupaten/Kota untuk {activeCommodityDef.commodityName}{" "}
-                belum tersedia pada sheet Produksi.
+                belum diisi pada sheet Produksi.
               </span>{" "}
               {provTotalForSelected !== null
                 ? `Angka agregat Provinsi Sulawesi Utara tercatat sebesar ${formatNumberID(
                     provTotalForSelected
                   )} ${activeCommodityDef.unit || "kuintal"}.`
                 : activeCommodityDef.note ??
-                  "Data akan otomatis mewarnai peta tematik setelah file Excel dilengkapi."}
+                  "Peta tematik dan peringkat akan otomatis terisi setelah angka kabupaten/kota ditambahkan di spreadsheet."}
             </div>
           </div>
         )}
@@ -486,20 +486,13 @@ export default function ProduksiSection({
             <div className="flex flex-col items-center justify-center p-6 text-center">
               <AlertCircle className="h-8 w-8 text-slate-300" />
               <p className="mt-2 text-xs font-semibold text-slate-600">
-                Belum ada peringkat kabupaten/kota
+                Belum ada data kabupaten/kota untuk{" "}
+                {activeCommodityDef.commodityName}
               </p>
               <p className="mt-1 max-w-md text-[11px] text-slate-400">
-                Pilih komoditas <span className="font-semibold">Cabai Rawit</span>{" "}
-                untuk melihat peta tematik lengkap 15 kabupaten/kota, atau
-                unggah file Excel yang telah dilengkapi.
+                Sel kabupaten/kota pada tab <span className="font-semibold">Produksi</span> di Google Sheets masih kosong. Setelah diisi, klik{" "}
+                <span className="font-semibold">Sync Google Sheets</span> untuk memperbarui peta dan peringkat.
               </p>
-              <button
-                type="button"
-                onClick={() => setMapCommodityId("cabai-rawit")}
-                className="mt-3 rounded-xl bg-teal-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-700"
-              >
-                Tampilkan Peta Cabai Rawit
-              </button>
             </div>
           ) : (
             <div className="mt-3.5 grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
@@ -580,8 +573,7 @@ export default function ProduksiSection({
               </h3>
             </div>
             <p className="mt-0.5 text-xs text-slate-500">
-              Sumber utama: Sipedas • Satuan: kuintal • Bagian kosong disiapkan
-              untuk pembaruan Excel
+              Sumber utama: Sipedas • Satuan: kuintal • Bagian kosong mengikuti kondisi spreadsheet
             </p>
           </div>
 
