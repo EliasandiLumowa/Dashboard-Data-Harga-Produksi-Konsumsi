@@ -1,9 +1,16 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { feature } from "topojson-client";
 import type { Topology, GeometryCollection } from "topojson-specification";
-import { Compass, Maximize2, ZoomIn, ZoomOut } from "lucide-react";
+import {
+  Compass,
+  Focus,
+  Info,
+  Maximize2,
+  ZoomIn,
+  ZoomOut,
+} from "lucide-react";
 import { formatNumberID } from "../lib/pkh-utils";
 
 export interface MapRegionDatum {
@@ -19,7 +26,9 @@ export interface MapRegionDatum {
 interface SulutThematicMapProps {
   regionsData: MapRegionDatum[];
   selectedRegionId: string;
+  focusVersion?: number;
   onSelectRegion: (regionId: string) => void;
+  onResetToProvince?: () => void;
   commodityName: string;
   periodLabel: string;
   unit: string;
@@ -38,6 +47,15 @@ interface GeoFeature {
 }
 
 type ViewPreset = "all" | "mainland" | "islands";
+type TierKey = "low" | "medium" | "high";
+
+interface LegendTier {
+  key: TierKey;
+  label: string;
+  color: string;
+  badgeClass: string;
+  rangeText: string;
+}
 
 const PRESET_BOUNDS: Record<
   ViewPreset,
@@ -48,13 +66,26 @@ const PRESET_BOUNDS: Record<
   islands: { minLon: 125.0, maxLon: 127.3, minLat: 1.95, maxLat: 5.7 },
 };
 
-const CHOROPLETH_STEPS = [
-  "#ccfbf1", // tier 1 (lowest > 0)
-  "#5eead4", // tier 2
-  "#14b8a6", // tier 3
-  "#0f766e", // tier 4
-  "#115e59", // tier 5 (highest)
-];
+const TIER_STYLES: Record<
+  TierKey,
+  { label: string; color: string; badgeClass: string }
+> = {
+  low: {
+    label: "Rendah",
+    color: "#99f6e4", // teal-200
+    badgeClass: "bg-teal-50 text-teal-800 border-teal-200",
+  },
+  medium: {
+    label: "Menengah",
+    color: "#14b8a6", // teal-500
+    badgeClass: "bg-teal-100 text-teal-900 border-teal-300",
+  },
+  high: {
+    label: "Tinggi",
+    color: "#115e59", // teal-800
+    badgeClass: "bg-teal-800 text-white border-teal-900",
+  },
+};
 
 const SHORT_LABELS: Record<string, string> = {
   "Bolaang Mongondow": "Bolmong",
@@ -118,17 +149,74 @@ function getFeatureCenter(geom: GeoFeature["geometry"]): [number, number] {
   return [best.cx, best.cy];
 }
 
+function getFeatureBounds(geom: GeoFeature["geometry"]): {
+  minLon: number;
+  maxLon: number;
+  minLat: number;
+  maxLat: number;
+} {
+  let minLon = Infinity;
+  let maxLon = -Infinity;
+  let minLat = Infinity;
+  let maxLat = -Infinity;
+
+  const scanRing = (ring: number[][]) => {
+    for (const pt of ring) {
+      const lon = pt[0];
+      const lat = pt[1];
+      if (lon < minLon) minLon = lon;
+      if (lon > maxLon) maxLon = lon;
+      if (lat < minLat) minLat = lat;
+      if (lat > maxLat) maxLat = lat;
+    }
+  };
+
+  if (geom.type === "Polygon") {
+    (geom.coordinates as number[][][]).forEach(scanRing);
+  } else {
+    (geom.coordinates as number[][][][]).forEach((poly) =>
+      poly.forEach(scanRing)
+    );
+  }
+
+  if (!Number.isFinite(minLon)) {
+    return PRESET_BOUNDS.mainland;
+  }
+
+  // Batas minimum span agar wilayah kota yang kecil (seperti Kotamobagu/Tomohon) tetap proporsional
+  const minSpan = 0.16;
+  const centerLon = (minLon + maxLon) / 2;
+  const centerLat = (minLat + maxLat) / 2;
+  const lonSpan = Math.max(maxLon - minLon, minSpan);
+  const latSpan = Math.max(maxLat - minLat, minSpan);
+
+  // Margin 24% di sekeliling wilayah terpilih
+  const padLon = lonSpan * 0.24;
+  const padLat = latSpan * 0.24;
+
+  return {
+    minLon: centerLon - lonSpan / 2 - padLon,
+    maxLon: centerLon + lonSpan / 2 + padLon,
+    minLat: centerLat - latSpan / 2 - padLat,
+    maxLat: centerLat + latSpan / 2 + padLat,
+  };
+}
+
 export default function SulutThematicMap({
   regionsData,
   selectedRegionId,
+  focusVersion = 0,
   onSelectRegion,
+  onResetToProvince,
   commodityName,
   periodLabel,
   unit,
 }: SulutThematicMapProps) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const [features, setFeatures] = useState<GeoFeature[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [viewPreset, setViewPreset] = useState<ViewPreset>("mainland");
+  const [focusOnSelected, setFocusOnSelected] = useState<boolean>(false);
   const [zoomScale, setZoomScale] = useState<number>(1);
   const [hoveredTopoName, setHoveredTopoName] = useState<string | null>(null);
   const [pointerPos, setPointerPos] = useState<{ x: number; y: number }>({
@@ -167,44 +255,135 @@ export default function SulutThematicMap({
     return map;
   }, [regionsData]);
 
-  // Compute thresholds for positive values
-  const { minVal, maxVal, thresholds } = useMemo(() => {
+  const selectedDatum = useMemo(
+    () => regionsData.find((d) => d.regionId === selectedRegionId) ?? null,
+    [regionsData, selectedRegionId]
+  );
+
+  // Otomatis fokus ke Kab/Kota saat dipilih dari filter, atau kembali ke tampilan provinsi saat level 1 dipilih
+  useEffect(() => {
+    if (selectedDatum) {
+      setFocusOnSelected(true);
+      setZoomScale(1);
+    } else {
+      setFocusOnSelected(false);
+      setZoomScale(1);
+    }
+  }, [selectedRegionId, focusVersion, selectedDatum]);
+
+  const selectedFeature = useMemo(() => {
+    if (!selectedDatum) return null;
+    return (
+      features.find((f) => f.properties.kabkot === selectedDatum.topoName) ??
+      null
+    );
+  }, [features, selectedDatum]);
+
+  const isRegionFocused = Boolean(
+    focusOnSelected && selectedDatum && selectedFeature
+  );
+
+  // Compute 3-tier classification (Rendah, Menengah, Tinggi) & exact ranges
+  const { lowMax, midMax, legendTiers } = useMemo(() => {
     const positives = regionsData
       .map((d) => d.value)
       .filter((v): v is number => v !== null && v > 0)
       .sort((a, b) => a - b);
 
+    const unitLabel = unit || "kuintal";
+
     if (positives.length === 0) {
-      return { minVal: 0, maxVal: 0, thresholds: [] as number[] };
+      return {
+        lowMax: 0,
+        midMax: 0,
+        legendTiers: [] as LegendTier[],
+      };
     }
+
     const min = positives[0];
     const max = positives[positives.length - 1];
-    // Quantile-ish 5 buckets
-    const q = (p: number) =>
-      positives[Math.min(positives.length - 1, Math.floor(p * positives.length))];
+
+    if (min === max) {
+      return {
+        lowMax: min,
+        midMax: max,
+        legendTiers: [
+          {
+            key: "medium",
+            ...TIER_STYLES.medium,
+            rangeText: `${formatNumberID(min)} ${unitLabel}`,
+          },
+        ] as LegendTier[],
+      };
+    }
+
+    const lowIdx = Math.max(0, Math.floor(positives.length / 3) - 1);
+    const midIdx = Math.max(
+      lowIdx + 1,
+      Math.floor((2 * positives.length) / 3) - 1
+    );
+
+    let computedLowMax = positives[lowIdx];
+    let computedMidMax = positives[Math.min(positives.length - 1, midIdx)];
+
+    if (computedLowMax >= computedMidMax || computedMidMax >= max) {
+      const step = (max - min) / 3;
+      computedLowMax = min + step;
+      computedMidMax = min + step * 2;
+    }
+
+    const tiers: LegendTier[] = [
+      {
+        key: "low",
+        ...TIER_STYLES.low,
+        rangeText: `${formatNumberID(min)} – ${formatNumberID(computedLowMax)} ${unitLabel}`,
+      },
+      {
+        key: "medium",
+        ...TIER_STYLES.medium,
+        rangeText: `> ${formatNumberID(computedLowMax)} – ${formatNumberID(computedMidMax)} ${unitLabel}`,
+      },
+      {
+        key: "high",
+        ...TIER_STYLES.high,
+        rangeText: `> ${formatNumberID(computedMidMax)} – ${formatNumberID(max)} ${unitLabel}`,
+      },
+    ];
+
     return {
-      minVal: min,
-      maxVal: max,
-      thresholds: [q(0.2), q(0.4), q(0.6), q(0.8), max],
+      lowMax: computedLowMax,
+      midMax: computedMidMax,
+      legendTiers: tiers,
     };
-  }, [regionsData]);
+  }, [regionsData, unit]);
+
+  const getTierForValue = (val: number | null | undefined): TierKey | null => {
+    if (val === null || val === undefined || val <= 0) return null;
+    if (legendTiers.length === 1) return legendTiers[0].key;
+    if (val <= lowMax) return "low";
+    if (val <= midMax) return "medium";
+    return "high";
+  };
 
   const getColorForValue = (val: number | null | undefined): string => {
     if (val === null || val === undefined) return "#f1f5f9";
     if (val <= 0) return "#f0fdfa";
-    if (thresholds.length === 0 || maxVal === minVal) return CHOROPLETH_STEPS[2];
-    for (let i = 0; i < 4; i++) {
-      if (val <= thresholds[i]) return CHOROPLETH_STEPS[i];
-    }
-    return CHOROPLETH_STEPS[4];
+    const tier = getTierForValue(val);
+    return tier ? TIER_STYLES[tier].color : TIER_STYLES.medium.color;
   };
 
-  const SVG_W = 760;
-  const SVG_H = 520;
+  const SVG_W = 880;
+  const SVG_H = 480;
 
   const projectPoint = useMemo(() => {
-    const bounds = PRESET_BOUNDS[viewPreset];
-    const cosLat = Math.cos(((bounds.minLat + bounds.maxLat) / 2) * (Math.PI / 180));
+    const bounds =
+      isRegionFocused && selectedFeature
+        ? getFeatureBounds(selectedFeature.geometry)
+        : PRESET_BOUNDS[viewPreset];
+
+    const cosLat = Math.cos(
+      ((bounds.minLat + bounds.maxLat) / 2) * (Math.PI / 180)
+    );
     const lonSpan = (bounds.maxLon - bounds.minLon) * cosLat;
     const latSpan = bounds.maxLat - bounds.minLat;
 
@@ -221,7 +400,7 @@ export default function SulutThematicMap({
       const y = SVG_H / 2 - (lat - centerLat) * scale;
       return [x, y];
     };
-  }, [viewPreset, zoomScale]);
+  }, [isRegionFocused, selectedFeature, viewPreset, zoomScale]);
 
   const ringToPath = (ring: number[][]) => {
     if (!ring || ring.length === 0) return "";
@@ -247,24 +426,51 @@ export default function SulutThematicMap({
   const hoveredDatum = hoveredTopoName
     ? dataByTopoName.get(hoveredTopoName)
     : null;
+  const hoveredTier = hoveredDatum ? getTierForValue(hoveredDatum.value) : null;
+
+  const containerWidth = containerRef.current?.clientWidth ?? 900;
 
   return (
     <div className="flex flex-col rounded-2xl border border-slate-200 bg-white shadow-sm">
       {/* Header & View Controls */}
       <div className="flex flex-col gap-3 border-b border-slate-100 p-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Compass className="h-4 w-4 text-teal-600" />
             <h3 className="text-sm font-bold text-slate-900">
               Peta Tematik Produksi — {commodityName}
+              {isRegionFocused && selectedDatum
+                ? ` (${selectedDatum.displayName})`
+                : ""}
             </h3>
+            {isRegionFocused && selectedDatum && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-teal-50 px-2.5 py-0.5 text-[11px] font-semibold text-teal-800 ring-1 ring-teal-600/20">
+                <Focus className="h-3 w-3" />
+                Fokus Wilayah
+              </span>
+            )}
           </div>
           <p className="mt-0.5 text-xs text-slate-500">
-            Periode: <span className="font-semibold text-slate-700">{periodLabel}</span> • Klik wilayah pada peta untuk melihat detail tabel
+            Periode:{" "}
+            <span className="font-semibold text-slate-700">{periodLabel}</span>{" "}
+            •{" "}
+            {isRegionFocused
+              ? "Menampilkan fokus wilayah terpilih • Klik preset tampilan atau level Provinsi untuk melihat semua wilayah"
+              : "Klik wilayah pada peta untuk memfokuskan tampilan & detail tabel"}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
+          {isRegionFocused && onResetToProvince && (
+            <button
+              type="button"
+              onClick={onResetToProvince}
+              className="rounded-xl border border-teal-200 bg-teal-50 px-2.5 py-1.5 text-[11px] font-semibold text-teal-800 transition hover:bg-teal-100"
+            >
+              Semua Wilayah
+            </button>
+          )}
+
           <div className="inline-flex rounded-xl bg-slate-100 p-1">
             {(
               [
@@ -272,30 +478,36 @@ export default function SulutThematicMap({
                 { id: "islands", label: "Kepulauan" },
                 { id: "all", label: "Seluruh Sulut" },
               ] as const
-            ).map((p) => (
-              <button
-                key={p.id}
-                type="button"
-                onClick={() => {
-                  setViewPreset(p.id);
-                  setZoomScale(1);
-                }}
-                className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold transition ${
-                  viewPreset === p.id
-                    ? "bg-white text-slate-900 shadow-sm"
-                    : "text-slate-600 hover:text-slate-900"
-                }`}
-              >
-                {p.label}
-              </button>
-            ))}
+            ).map((p) => {
+              const active = !isRegionFocused && viewPreset === p.id;
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => {
+                    setFocusOnSelected(false);
+                    setViewPreset(p.id);
+                    setZoomScale(1);
+                  }}
+                  className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold transition ${
+                    active
+                      ? "bg-white text-slate-900 shadow-sm"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  {p.label}
+                </button>
+              );
+            })}
           </div>
 
           <div className="flex items-center gap-1 rounded-xl border border-slate-200 bg-white p-0.5">
             <button
               type="button"
               title="Perbesar"
-              onClick={() => setZoomScale((z) => Math.min(2.4, +(z + 0.25).toFixed(2)))}
+              onClick={() =>
+                setZoomScale((z) => Math.min(2.4, +(z + 0.25).toFixed(2)))
+              }
               className="rounded-lg p-1 text-slate-600 hover:bg-slate-100"
             >
               <ZoomIn className="h-3.5 w-3.5" />
@@ -303,7 +515,9 @@ export default function SulutThematicMap({
             <button
               type="button"
               title="Perkecil"
-              onClick={() => setZoomScale((z) => Math.max(0.8, +(z - 0.25).toFixed(2)))}
+              onClick={() =>
+                setZoomScale((z) => Math.max(0.8, +(z - 0.25).toFixed(2)))
+              }
               className="rounded-lg p-1 text-slate-600 hover:bg-slate-100"
             >
               <ZoomOut className="h-3.5 w-3.5" />
@@ -320,8 +534,9 @@ export default function SulutThematicMap({
         </div>
       </div>
 
-      {/* SVG Map Canvas */}
+      {/* SVG Map Canvas + Bottom-Left Range Legend Card */}
       <div
+        ref={containerRef}
         className="relative overflow-hidden bg-gradient-to-b from-sky-50/70 via-slate-50/40 to-sky-50/60"
         onMouseMove={(e) => {
           const rect = e.currentTarget.getBoundingClientRect();
@@ -347,7 +562,6 @@ export default function SulutThematicMap({
             role="img"
             aria-label={`Peta Tematik ${commodityName} Sulawesi Utara`}
           >
-            {/* Subtle coordinate graticule */}
             <defs>
               <pattern
                 id="sulut-nodata-hatch"
@@ -374,6 +588,7 @@ export default function SulutThematicMap({
               const datum = dataByTopoName.get(topoName);
               const isSelected = datum?.regionId === selectedRegionId;
               const isHovered = hoveredTopoName === topoName;
+              const isDimmed = isRegionFocused && !isSelected;
               const dPath = geometryToPath(feat.geometry);
 
               if (isLake) {
@@ -384,14 +599,19 @@ export default function SulutThematicMap({
                     fill="#bae6fd"
                     stroke="#38bdf8"
                     strokeWidth={0.8}
+                    opacity={isRegionFocused ? 0.5 : 1}
                     pointerEvents="none"
                   />
                 );
               }
 
               const hasValue = datum && datum.value !== null;
-              const fillColor = hasValue
+              const fillColor = isDimmed
+                ? "#f8fafc"
+                : hasValue
                 ? getColorForValue(datum.value)
+                : isSelected
+                ? "#ccfbf1"
                 : "url(#sulut-nodata-hatch)";
 
               return (
@@ -402,15 +622,25 @@ export default function SulutThematicMap({
                   stroke={
                     isSelected
                       ? "#0f172a"
+                      : isDimmed
+                      ? "#cbd5e1"
                       : isHovered
                       ? "#0f766e"
                       : "#64748b"
                   }
-                  strokeWidth={isSelected ? 2.2 : isHovered ? 1.6 : 0.75}
+                  strokeWidth={
+                    isSelected ? 2.4 : isDimmed ? 0.6 : isHovered ? 1.6 : 0.75
+                  }
                   strokeLinejoin="round"
-                  className="cursor-pointer transition-opacity duration-150"
+                  className="cursor-pointer transition-all duration-150"
                   opacity={
-                    hoveredTopoName && !isHovered && !isSelected ? 0.85 : 1
+                    isDimmed
+                      ? isHovered
+                        ? 0.65
+                        : 0.35
+                      : hoveredTopoName && !isHovered && !isSelected
+                      ? 0.85
+                      : 1
                   }
                   onMouseEnter={() => setHoveredTopoName(topoName)}
                   onClick={() => {
@@ -424,14 +654,22 @@ export default function SulutThematicMap({
             {features.map((feat) => {
               const topoName = feat.properties.kabkot ?? "";
               if (!topoName || topoName.toLowerCase() === "danau") return null;
+
+              const datum = dataByTopoName.get(topoName);
+              const isSelected = datum?.regionId === selectedRegionId;
+
+              // Saat fokus ke 1 Kab/Kota, hanya tampilkan label wilayah yang dipilih
+              if (isRegionFocused && !isSelected) return null;
+
               const [lon, lat] = getFeatureCenter(feat.geometry);
               const [x, y] = projectPoint(lon, lat);
               if (x < 10 || x > SVG_W - 10 || y < 10 || y > SVG_H - 10) {
                 return null;
               }
-              const datum = dataByTopoName.get(topoName);
-              const isSelected = datum?.regionId === selectedRegionId;
-              const shortName = SHORT_LABELS[topoName] ?? topoName;
+
+              const labelText = isRegionFocused
+                ? datum?.displayName ?? SHORT_LABELS[topoName] ?? topoName
+                : SHORT_LABELS[topoName] ?? topoName;
 
               return (
                 <g
@@ -442,17 +680,21 @@ export default function SulutThematicMap({
                   <text
                     textAnchor="middle"
                     dy="0.3em"
-                    className={`text-[9.5px] font-bold tracking-tight ${
-                      isSelected ? "fill-slate-950" : "fill-slate-800"
-                    }`}
+                    className={`${
+                      isRegionFocused
+                        ? "text-xs font-extrabold fill-slate-950"
+                        : isSelected
+                        ? "text-[9.5px] font-bold fill-slate-950"
+                        : "text-[9.5px] font-bold fill-slate-800"
+                    } tracking-tight`}
                     style={{
                       paintOrder: "stroke",
-                      stroke: "rgba(255,255,255,0.92)",
-                      strokeWidth: "3px",
+                      stroke: "rgba(255,255,255,0.95)",
+                      strokeWidth: isRegionFocused ? "4px" : "3px",
                       strokeLinejoin: "round",
                     }}
                   >
-                    {shortName}
+                    {labelText}
                   </text>
                 </g>
               );
@@ -460,22 +702,87 @@ export default function SulutThematicMap({
           </svg>
         )}
 
+        {/* Bottom-Left Range Legend Card (Inside Map Canvas) */}
+        <div className="m-3 rounded-xl border border-slate-200/90 bg-white/95 p-3 shadow-md backdrop-blur-sm sm:absolute sm:bottom-3 sm:left-3 sm:z-10 sm:m-0 sm:min-w-[265px]">
+          <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-1.5">
+            <span className="text-[11px] font-bold uppercase tracking-wide text-slate-800">
+              Keterangan Produksi
+            </span>
+            <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600">
+              {unit || "kuintal"}
+            </span>
+          </div>
+
+          {legendTiers.length > 0 ? (
+            <div className="mt-2 space-y-1.5 text-[11px]">
+              {legendTiers.map((tier) => (
+                <div
+                  key={tier.key}
+                  className="flex items-center justify-between gap-3"
+                >
+                  <div className="flex items-center gap-2">
+                    <span
+                      className="h-3.5 w-3.5 shrink-0 rounded border border-slate-300"
+                      style={{ backgroundColor: tier.color }}
+                    />
+                    <span className="font-semibold text-slate-800">
+                      {tier.label}
+                    </span>
+                  </div>
+                  <span className="tabular-nums font-medium text-slate-600">
+                    {tier.rangeText}
+                  </span>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="mt-2 flex items-center gap-1.5 text-[11px] text-slate-400">
+              <Info className="h-3.5 w-3.5 shrink-0" />
+              <span>Data kab/kota belum tersedia</span>
+            </div>
+          )}
+
+          <div className="mt-2 flex items-center justify-between gap-3 border-t border-slate-100 pt-1.5 text-[10px] text-slate-500">
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-3 w-3 rounded border border-slate-300 bg-slate-100" />
+              Belum tersedia
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-3 w-3 rounded border border-sky-400 bg-sky-200" />
+              Danau Tondano
+            </span>
+          </div>
+        </div>
+
         {/* Floating Tooltip */}
         {hoveredTopoName && hoveredTopoName.toLowerCase() !== "danau" && (
           <div
-            className="pointer-events-none absolute z-20 min-w-[205px] rounded-xl border border-slate-200 bg-white/95 p-3 shadow-lg backdrop-blur-sm"
+            className="pointer-events-none absolute z-20 min-w-[215px] rounded-xl border border-slate-200 bg-white/95 p-3 shadow-lg backdrop-blur-sm"
             style={{
-              left: Math.min(pointerPos.x + 14, 480),
+              left: Math.min(
+                pointerPos.x + 14,
+                Math.max(containerWidth - 235, 16)
+              ),
               top: Math.max(pointerPos.y - 14, 10),
             }}
           >
-            <div className="text-xs font-bold text-slate-900">
-              {hoveredDatum?.displayName ?? hoveredTopoName}
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-bold text-slate-900">
+                {hoveredDatum?.displayName ?? hoveredTopoName}
+              </span>
+              {hoveredTier && (
+                <span
+                  className={`rounded-md border px-1.5 py-0.5 text-[10px] font-semibold ${TIER_STYLES[hoveredTier].badgeClass}`}
+                >
+                  {TIER_STYLES[hoveredTier].label}
+                </span>
+              )}
             </div>
             <div className="mt-1.5 flex items-baseline justify-between gap-3">
               <span className="text-[11px] text-slate-500">Produksi:</span>
               <span className="text-xs font-bold tabular-nums text-teal-700">
-                {hoveredDatum?.value !== null && hoveredDatum?.value !== undefined
+                {hoveredDatum?.value !== null &&
+                hoveredDatum?.value !== undefined
                   ? `${formatNumberID(hoveredDatum.value)} ${unit || "kuintal"}`
                   : "Belum tersedia"}
               </span>
@@ -491,14 +798,15 @@ export default function SulutThematicMap({
                   </span>
                 </div>
               )}
-            {hoveredDatum?.rank !== null && hoveredDatum?.rank !== undefined && (
-              <div className="mt-0.5 flex items-baseline justify-between gap-3">
-                <span className="text-[11px] text-slate-500">Peringkat:</span>
-                <span className="text-[11px] font-semibold text-slate-700">
-                  #{hoveredDatum.rank} dari 15 Kab/Kota
-                </span>
-              </div>
-            )}
+            {hoveredDatum?.rank !== null &&
+              hoveredDatum?.rank !== undefined && (
+                <div className="mt-0.5 flex items-baseline justify-between gap-3">
+                  <span className="text-[11px] text-slate-500">Peringkat:</span>
+                  <span className="text-[11px] font-semibold text-slate-700">
+                    #{hoveredDatum.rank} dari 15 Kab/Kota
+                  </span>
+                </div>
+              )}
             {hoveredDatum && !hoveredDatum.isPrimaryList && (
               <div className="mt-1.5 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-600">
                 Wilayah tambahan dari Lampiran Cabai Rawit
@@ -508,50 +816,17 @@ export default function SulutThematicMap({
         )}
       </div>
 
-      {/* Legend Footer */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 px-4 py-3 text-[11px] text-slate-600">
-        <div className="flex flex-wrap items-center gap-3">
-          <span className="font-semibold text-slate-700">Legenda ({unit || "kuintal"}):</span>
-          {thresholds.length > 0 ? (
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1">
-                <span
-                  className="h-3 w-3 rounded border border-slate-300"
-                  style={{ backgroundColor: CHOROPLETH_STEPS[0] }}
-                />
-                Rendah ({formatNumberID(minVal, 0)})
-              </span>
-              <span className="inline-flex items-center gap-1">
-                <span
-                  className="h-3 w-3 rounded border border-slate-300"
-                  style={{ backgroundColor: CHOROPLETH_STEPS[2] }}
-                />
-                Menengah
-              </span>
-              <span className="inline-flex items-center gap-1">
-                <span
-                  className="h-3 w-3 rounded border border-slate-300"
-                  style={{ backgroundColor: CHOROPLETH_STEPS[4] }}
-                />
-                Tinggi ({formatNumberID(maxVal, 0)})
-              </span>
-            </div>
-          ) : (
-            <span className="text-slate-400">
-              Menunggu data kabupaten/kota untuk komoditas ini
-            </span>
-          )}
-        </div>
-        <div className="flex items-center gap-3">
-          <span className="inline-flex items-center gap-1">
-            <span className="h-3 w-3 rounded border border-slate-300 bg-slate-100" />
-            Belum tersedia
-          </span>
-          <span className="inline-flex items-center gap-1">
-            <span className="h-3 w-3 rounded border border-sky-400 bg-sky-200" />
-            Danau Tondano
-          </span>
-        </div>
+      {/* Summary Footer */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 px-4 py-2.5 text-[11px] text-slate-500">
+        <span>
+          Klasifikasi kuantil 3 kelas berdasarkan sebaran produksi kabupaten/kota
+          terisi (
+          {regionsData.filter((r) => r.value !== null && r.value > 0).length}
+          /15 wilayah)
+        </span>
+        <span className="font-medium text-slate-600">
+          Sumber: BPS / Sipedas Provinsi Sulawesi Utara
+        </span>
       </div>
     </div>
   );

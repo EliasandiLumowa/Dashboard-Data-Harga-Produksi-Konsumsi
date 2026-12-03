@@ -17,7 +17,9 @@ import {
   ArrowDownRight,
   ArrowUpRight,
   Building2,
+  Calendar,
   Edit3,
+  Info,
   Layers,
   MapPin,
   Search,
@@ -32,12 +34,15 @@ import {
   RegionBlock,
 } from "../lib/pkh-types";
 import {
+  AVAILABLE_YEARS,
+  BASE_DATA_YEAR,
   formatPercent,
   formatRupiah,
   getAverage,
   getFilledMonths,
   getLatestValue,
   getMinMax,
+  getRowValuesByYear,
   parseLocalizedNumber,
 } from "../lib/pkh-utils";
 
@@ -57,19 +62,32 @@ const SERIES_COLORS = [
 interface HargaSectionProps {
   dataset: PkhDataset;
   editMode: boolean;
+  selectedYear?: number;
+  onYearChange?: (year: number) => void;
   onUpdateCell: (
     regionId: string,
     commodityId: string,
     month: MonthKey,
-    value: number | null
+    value: number | null,
+    year?: number
   ) => void;
 }
 
 export default function HargaSection({
   dataset,
   editMode,
+  selectedYear,
+  onYearChange,
   onUpdateCell,
 }: HargaSectionProps) {
+  const [internalYear, setInternalYear] = useState<number>(BASE_DATA_YEAR);
+  const activeYear = selectedYear ?? internalYear;
+
+  const handleYearChange = (year: number) => {
+    setInternalYear(year);
+    onYearChange?.(year);
+  };
+
   const allRegions: RegionBlock[] = useMemo(
     () => [dataset.harga.provinsi, ...dataset.harga.kabkot],
     [dataset]
@@ -86,6 +104,8 @@ export default function HargaSection({
     "cabai-merah",
     "bawang-merah",
     "tomat",
+    "bawang-putih",
+    "daun-bawang"
   ]);
   const [compareCommodityId, setCompareCommodityId] =
     useState<string>("cabai-rawit");
@@ -96,23 +116,44 @@ export default function HargaSection({
     allRegions.find((r) => r.regionId === selectedRegionId) ??
     dataset.harga.provinsi;
 
-  // KPI metrics for selected region
+  // KPI metrics for selected region & year
   const kpis = useMemo(() => {
-    let maxIncreaseRow: { row: CommodityRow; pct: number } | null = null;
+    let maxIncreaseRow: {
+      row: CommodityRow;
+      pct: number;
+      latestMonth: MonthKey;
+      prevMonth: MonthKey;
+    } | null = null;
     let maxPriceRow: { row: CommodityRow; val: number; month: MonthKey } | null =
       null;
     const momList: number[] = [];
     let maxFilledMonths = 0;
+    let earliestMonth: MonthKey | null = null;
+    let latestMonthOverall: MonthKey | null = null;
 
     for (const row of activeRegion.rows) {
-      const filled = getFilledMonths(row.values);
-      if (filled.length > maxFilledMonths) maxFilledMonths = filled.length;
+      const vals = getRowValuesByYear(row, activeYear);
+      const filled = getFilledMonths(vals);
+      if (filled.length > maxFilledMonths) {
+        maxFilledMonths = filled.length;
+        earliestMonth = filled[0];
+        latestMonthOverall = filled[filled.length - 1];
+      }
 
-      const latest = getLatestValue(row.values);
-      if (latest.momPct !== null) {
+      const latest = getLatestValue(vals);
+      if (
+        latest.momPct !== null &&
+        latest.month !== null &&
+        latest.prevMonth !== null
+      ) {
         momList.push(latest.momPct);
         if (!maxIncreaseRow || latest.momPct > maxIncreaseRow.pct) {
-          maxIncreaseRow = { row, pct: latest.momPct };
+          maxIncreaseRow = {
+            row,
+            pct: latest.momPct,
+            latestMonth: latest.month,
+            prevMonth: latest.prevMonth,
+          };
         }
       }
       if (latest.value !== null && latest.month !== null) {
@@ -127,13 +168,21 @@ export default function HargaSection({
         ? momList.reduce((a, b) => a + b, 0) / momList.length
         : null;
 
+    const periodBadge =
+      earliestMonth && latestMonthOverall
+        ? earliestMonth === latestMonthOverall
+          ? `${MONTH_LABELS[earliestMonth]} ${activeYear}`
+          : `${MONTH_LABELS[earliestMonth]}–${MONTH_LABELS[latestMonthOverall]} ${activeYear}`
+        : `Kosong (${activeYear})`;
+
     return {
       maxFilledMonths,
+      periodBadge,
       maxIncreaseRow,
       maxPriceRow,
       avgMom,
     };
-  }, [activeRegion]);
+  }, [activeRegion, activeYear]);
 
   // Multi-commodity monthly line chart data
   const commodityChartData = useMemo(() => {
@@ -143,12 +192,13 @@ export default function HargaSection({
       };
       activeRegion.rows.forEach((row) => {
         if (selectedCommodityIds.includes(row.commodityId)) {
-          point[row.commodityId] = row.values[mk];
+          const vals = getRowValuesByYear(row, activeYear);
+          point[row.commodityId] = vals[mk];
         }
       });
       return point;
     });
-  }, [activeRegion, selectedCommodityIds]);
+  }, [activeRegion, selectedCommodityIds, activeYear]);
 
   // Cross-region comparison line chart data for 1 commodity
   const regionCompareChartData = useMemo(() => {
@@ -158,17 +208,19 @@ export default function HargaSection({
       };
       allRegions.forEach((reg) => {
         const row = reg.rows.find((r) => r.commodityId === compareCommodityId);
-        point[reg.regionId] = row ? row.values[mk] : null;
+        const vals = row ? getRowValuesByYear(row, activeYear) : null;
+        point[reg.regionId] = vals ? vals[mk] : null;
       });
       return point;
     });
-  }, [allRegions, compareCommodityId]);
+  }, [allRegions, compareCommodityId, activeYear]);
 
   // Latest month bar comparison across regions for selected commodity
   const latestBarData = useMemo(() => {
     return allRegions.map((reg) => {
       const row = reg.rows.find((r) => r.commodityId === compareCommodityId);
-      const latest = row ? getLatestValue(row.values) : null;
+      const vals = row ? getRowValuesByYear(row, activeYear) : null;
+      const latest = vals ? getLatestValue(vals) : null;
       return {
         name:
           reg.level === "provinsi"
@@ -179,7 +231,7 @@ export default function HargaSection({
         value: latest?.value ?? 0,
       };
     });
-  }, [allRegions, compareCommodityId]);
+  }, [allRegions, compareCommodityId, activeYear]);
 
   const filteredRows = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -188,12 +240,12 @@ export default function HargaSection({
     );
     if (sortBy === "no") return list;
     return [...list].sort((a, b) => {
-      const la = getLatestValue(a.values);
-      const lb = getLatestValue(b.values);
+      const la = getLatestValue(getRowValuesByYear(a, activeYear));
+      const lb = getLatestValue(getRowValuesByYear(b, activeYear));
       if (sortBy === "latest") return (lb.value ?? -1) - (la.value ?? -1);
       return (lb.momPct ?? -999) - (la.momPct ?? -999);
     });
-  }, [activeRegion, searchQuery, sortBy]);
+  }, [activeRegion, searchQuery, sortBy, activeYear]);
 
   const toggleCommodityInChart = (commodityId: string) => {
     setSelectedCommodityIds((prev) => {
@@ -211,6 +263,8 @@ export default function HargaSection({
         "cabai-merah",
         "bawang-merah",
         "tomat",
+        "bawang-putih",
+        "daun-bawang",
       ]);
     } else if (preset === "ikan") {
       setSelectedCommodityIds([
@@ -230,26 +284,52 @@ export default function HargaSection({
 
   return (
     <div className="space-y-6">
-      {/* Level Selector Card */}
+      {/* Level & Year Selector Card */}
       <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
         <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
           <div>
-            <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-blue-700">
+            <div className="flex flex-wrap items-center gap-2 text-xs font-semibold uppercase tracking-wider text-blue-700">
               <Layers className="h-3.5 w-3.5" />
-              Hirarki Wilayah Data Harga (2 Level)
+              <span>Hirarki Wilayah Data Harga (2 Level)</span>
+              <span className="rounded-md bg-blue-50 px-2 py-0.5 text-[11px] font-bold text-blue-700">
+                Tahun {activeYear}
+              </span>
             </div>
             <h2 className="mt-1 text-lg font-bold text-slate-900">
               {activeRegion.displayName}
             </h2>
             <p className="text-xs text-slate-500">
-              Pilih level Provinsi atau Kabupaten/Kota pantauan inflasi BPS
+              Pilih tahun data serta level Provinsi atau Kabupaten/Kota pantauan
+              inflasi BPS
             </p>
           </div>
 
-          <div className="flex flex-col gap-2.5 sm:items-end">
-            {/* Level 1 */}
+          <div className="flex flex-col gap-2.5 lg:items-end">
+            {/* Year Filter + Level 1 */}
             <div className="flex flex-wrap items-center gap-2">
-              <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+              <div className="inline-flex items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50/60 px-2.5 py-1.5">
+                <Calendar className="h-3.5 w-3.5 text-blue-700" />
+                <label
+                  htmlFor="harga-year-select"
+                  className="text-[11px] font-semibold uppercase tracking-wide text-blue-800"
+                >
+                  Tahun:
+                </label>
+                <select
+                  id="harga-year-select"
+                  value={activeYear}
+                  onChange={(e) => handleYearChange(Number(e.target.value))}
+                  className="rounded-lg border border-blue-200 bg-white px-2.5 py-1 text-xs font-bold text-slate-900 focus:border-blue-600 focus:outline-none"
+                >
+                  {AVAILABLE_YEARS.map((yr) => (
+                    <option key={yr} value={yr}>
+                      {yr} {yr === BASE_DATA_YEAR ? "(Tersedia)" : ""}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <span className="hidden text-[11px] font-semibold uppercase tracking-wide text-slate-400 sm:inline">
                 Level 1:
               </span>
               <button
@@ -298,22 +378,43 @@ export default function HargaSection({
         </div>
       </div>
 
+      {/* Empty Year Notice */}
+      {kpis.maxFilledMonths === 0 && (
+        <div className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50/80 px-4 py-3 text-xs text-amber-900">
+          <Info className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+          <div>
+            <span className="font-semibold">
+              Data harga untuk Tahun {activeYear} belum tersedia pada file Excel
+              saat ini.
+            </span>{" "}
+            Struktur tabel dan grafik sudah disiapkan untuk tahun {activeYear}—Anda
+            dapat memperbaruinya saat unggah file Excel tahun {activeYear} atau
+            mengisi angka secara manual dengan mengaktifkan{" "}
+            <span className="font-semibold">Mode Edit</span>.
+          </div>
+        </div>
+      )}
+
       {/* KPI Strip */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
           <p className="text-xs font-medium text-slate-500">
-            Cakupan Data Periode
+            Cakupan Data Periode ({activeYear})
           </p>
           <div className="mt-2 flex items-baseline justify-between">
             <span className="text-2xl font-bold tabular-nums text-slate-900">
               {kpis.maxFilledMonths} / 12 Bulan
             </span>
             <span className="rounded-full bg-blue-50 px-2.5 py-0.5 text-xs font-semibold text-blue-700">
-              Jan–Nov 2026
+              {kpis.periodBadge}
             </span>
           </div>
           <p className="mt-1 text-xs text-slate-500">
-            Bulan Desember menunggu rilis data akhir tahun
+            {kpis.maxFilledMonths === 0
+              ? `Belum ada catatan data tahun ${activeYear}`
+              : kpis.maxFilledMonths < 12
+              ? `Menunggu kelengkapan sisa bulan tahun ${activeYear}`
+              : `Data tahun ${activeYear} sudah lengkap 12 bulan`}
           </p>
         </div>
 
@@ -323,15 +424,13 @@ export default function HargaSection({
           </p>
           <div className="mt-2 flex items-baseline justify-between gap-2">
             <span className="text-2xl font-bold tabular-nums text-slate-900">
-              {kpis.maxPriceRow
-                ? formatRupiah(kpis.maxPriceRow.val)
-                : "—"}
+              {kpis.maxPriceRow ? formatRupiah(kpis.maxPriceRow.val) : "—"}
             </span>
           </div>
           <p className="mt-1 truncate text-xs text-slate-600">
             {kpis.maxPriceRow
-              ? `${kpis.maxPriceRow.row.commodityName} (${MONTH_LABELS[kpis.maxPriceRow.month]})`
-              : "Belum ada data"}
+              ? `${kpis.maxPriceRow.row.commodityName} (${MONTH_LABELS[kpis.maxPriceRow.month]} ${activeYear})`
+              : `Belum ada data tahun ${activeYear}`}
           </p>
         </div>
 
@@ -348,7 +447,8 @@ export default function HargaSection({
             {kpis.maxIncreaseRow && (
               <span className="inline-flex items-center rounded-full bg-rose-50 px-2 py-0.5 text-xs font-semibold text-rose-700">
                 <ArrowUpRight className="mr-0.5 h-3.5 w-3.5" />
-                Nov vs Okt
+                {MONTH_LABELS[kpis.maxIncreaseRow.latestMonth]} vs{" "}
+                {MONTH_LABELS[kpis.maxIncreaseRow.prevMonth]}
               </span>
             )}
           </div>
@@ -374,7 +474,9 @@ export default function HargaSection({
               {formatPercent(kpis.avgMom)}
             </span>
             <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-600">
-              {activeRegion.level === "provinsi" ? "Level Provinsi" : "Level Kab/Kota"}
+              {activeRegion.level === "provinsi"
+                ? "Level Provinsi"
+                : "Level Kab/Kota"}
             </span>
           </div>
           <p className="mt-1 text-xs text-slate-500">
@@ -390,13 +492,13 @@ export default function HargaSection({
             <div className="flex items-center gap-2">
               <TrendingUp className="h-4 w-4 text-blue-600" />
               <h3 className="text-base font-bold text-slate-900">
-                Grafik Pergerakan Harga Komoditas (Rp/Kg)
+                Grafik Pergerakan Harga Komoditas (Rp/Kg) — Tahun {activeYear}
               </h3>
             </div>
             <p className="mt-0.5 text-xs text-slate-500">
               {chartMode === "komoditas"
-                ? `Menampilkan tren bulanan pada ${activeRegion.displayName}`
-                : `Membandingkan Provinsi dan 4 Kab/Kota untuk komoditas ${compareCommodityName}`}
+                ? `Menampilkan tren bulanan tahun ${activeYear} pada ${activeRegion.displayName}`
+                : `Membandingkan Provinsi dan 4 Kab/Kota tahun ${activeYear} untuk komoditas ${compareCommodityName}`}
             </p>
           </div>
 
@@ -461,7 +563,7 @@ export default function HargaSection({
                 onClick={() => applyPreset("volatil")}
                 className="rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
               >
-                Hortikultura Volatil
+                Hortikultura
               </button>
               <button
                 type="button"
@@ -515,9 +617,7 @@ export default function HargaSection({
                 <YAxis
                   tick={{ fontSize: 11, fill: "#64748b" }}
                   axisLine={{ stroke: "#cbd5e1" }}
-                  tickFormatter={(v) =>
-                    `${Math.round(Number(v) / 1000)}rb`
-                  }
+                  tickFormatter={(v) => `${Math.round(Number(v) / 1000)}rb`}
                 />
                 <Tooltip
                   formatter={(value, name) => {
@@ -623,7 +723,8 @@ export default function HargaSection({
             </div>
             <div className="h-[320px] rounded-xl border border-slate-100 bg-slate-50/70 p-3">
               <p className="mb-2 text-xs font-semibold text-slate-700">
-                Harga Bulan Terakhir per Wilayah ({compareCommodityName})
+                Harga Bulan Terakhir per Wilayah ({compareCommodityName} •{" "}
+                {activeYear})
               </p>
               <ResponsiveContainer width="100%" height="90%">
                 <BarChart
@@ -671,7 +772,7 @@ export default function HargaSection({
         <div className="flex flex-col gap-3 border-b border-slate-200 p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5">
           <div>
             <h3 className="text-base font-bold text-slate-900">
-              Tabel Data Harga — {activeRegion.displayName}
+              Tabel Data Harga — {activeRegion.displayName} (Tahun {activeYear})
             </h3>
             <p className="text-xs text-slate-500">
               10 Komoditas Pendorong Inflasi (Satuan: Rp/Kg) • Klik baris untuk
@@ -708,7 +809,8 @@ export default function HargaSection({
         {editMode && (
           <div className="flex items-center gap-2 border-b border-amber-200 bg-amber-50 px-5 py-2 text-xs text-amber-800">
             <Edit3 className="h-3.5 w-3.5" />
-            Mode Edit Aktif: Klik angka bulan (termasuk kolom Des yang masih kosong) untuk mengubah atau melengkapi data harga.
+            Mode Edit Aktif (Tahun {activeYear}): Klik sel bulan untuk mengubah
+            atau melengkapi data harga tahun {activeYear}.
           </div>
         )}
 
@@ -737,9 +839,10 @@ export default function HargaSection({
             </thead>
             <tbody className="divide-y divide-slate-100">
               {filteredRows.map((row) => {
-                const latest = getLatestValue(row.values);
-                const avg = getAverage(row.values);
-                const { min, max } = getMinMax(row.values);
+                const rowValues = getRowValuesByYear(row, activeYear);
+                const latest = getLatestValue(rowValues);
+                const avg = getAverage(rowValues);
+                const { min, max } = getMinMax(rowValues);
                 const isFocused = selectedCommodityIds.includes(
                   row.commodityId
                 );
@@ -772,7 +875,7 @@ export default function HargaSection({
                     </td>
                     <td className="px-2.5 py-2.5 text-slate-500">{row.unit}</td>
                     {MONTH_KEYS.map((mk) => {
-                      const val = row.values[mk];
+                      const val = rowValues[mk];
                       const isPeak = val !== null && max !== null && val === max;
                       const isLow = val !== null && min !== null && val === min;
                       return (
@@ -782,14 +885,15 @@ export default function HargaSection({
                             val === null
                               ? "text-slate-300"
                               : isPeak
-                              ? "font-semibold text-rose-600"
+                              ? "font-bold text-rose-600"
                               : isLow
-                              ? "font-medium text-emerald-600"
+                              ? "font-bold text-green-600"
                               : "text-slate-700"
                           }`}
                         >
                           {editMode ? (
                             <input
+                              key={`${activeRegion.regionId}-${row.commodityId}-${mk}-${activeYear}`}
                               type="text"
                               defaultValue={val ?? ""}
                               placeholder="—"
@@ -801,7 +905,8 @@ export default function HargaSection({
                                   activeRegion.regionId,
                                   row.commodityId,
                                   mk,
-                                  parsed
+                                  parsed,
+                                  activeYear
                                 );
                               }}
                               className="w-16 rounded border border-slate-200 bg-white px-1.5 py-0.5 text-right text-xs text-slate-800 focus:border-blue-500 focus:outline-none"

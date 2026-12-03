@@ -49,6 +49,84 @@ interface ProduksiSectionProps {
   ) => void;
 }
 
+function getRegionOfficialOrder(reg: {
+  regionId?: string;
+  displayName?: string;
+  regionName?: string;
+  topoName?: string;
+}): number {
+  const text = `${reg.displayName ?? ""} ${reg.regionName ?? ""} ${
+    reg.topoName ?? ""
+  } ${reg.regionId ?? ""}`.toLowerCase();
+
+  // Kabupaten (urutan 7101 - 7111)
+  if (
+    text.includes("bolaang mongondow utara") ||
+    text.includes("bolmong utara") ||
+    text.includes("bolmut")
+  ) {
+    return 7;
+  }
+  if (
+    text.includes("bolaang mongondow timur") ||
+    text.includes("bolmong timur") ||
+    text.includes("boltim")
+  ) {
+    return 9;
+  }
+  if (
+    text.includes("bolaang mongondow selatan") ||
+    text.includes("bolmong selatan") ||
+    text.includes("bolsel")
+  ) {
+    return 10;
+  }
+  if (text.includes("bolaang mongondow") || text.includes("bolmong")) {
+    return 0;
+  }
+  if (text.includes("minahasa selatan") || text.includes("minsel")) {
+    return 4;
+  }
+  if (text.includes("minahasa utara") || text.includes("minut")) {
+    return 5;
+  }
+  if (text.includes("minahasa tenggara") || text.includes("mitra")) {
+    return 6;
+  }
+  if (text.includes("minahasa")) {
+    return 1;
+  }
+  if (text.includes("sangihe")) {
+    return 2;
+  }
+  if (text.includes("talaud")) {
+    return 3;
+  }
+  if (
+    text.includes("siau") ||
+    text.includes("sitaro") ||
+    text.includes("tagulandang")
+  ) {
+    return 8;
+  }
+
+  // Kota (urutan 7171 - 7174)
+  if (text.includes("manado")) {
+    return 11;
+  }
+  if (text.includes("bitung")) {
+    return 12;
+  }
+  if (text.includes("tomohon")) {
+    return 13;
+  }
+  if (text.includes("kotamobagu")) {
+    return 14;
+  }
+
+  return 99;
+}
+
 export default function ProduksiSection({
   dataset,
   editMode,
@@ -57,6 +135,7 @@ export default function ProduksiSection({
   const [selectedRegionId, setSelectedRegionId] = useState<string>(
     dataset.produksi.provinsi.regionId
   );
+  const [focusVersion, setFocusVersion] = useState<number>(0);
   const [mapCommodityId, setMapCommodityId] = useState<string>("cabai-rawit");
   const [mapPeriod, setMapPeriod] = useState<
     "total2026" | "total2025" | MonthKey
@@ -65,14 +144,16 @@ export default function ProduksiSection({
     "region" | "matrix" | "cabai-compare"
   >("region");
 
-  const primary13 = useMemo(
-    () => dataset.produksi.kabkot.filter((r) => r.isPrimaryList),
-    [dataset]
-  );
-  const extra2 = useMemo(
-    () => dataset.produksi.kabkot.filter((r) => !r.isPrimaryList),
-    [dataset]
-  );
+  const handleSelectRegion = (regionId: string) => {
+    setSelectedRegionId(regionId);
+    setFocusVersion((v) => v + 1);
+  };
+
+  const sortedKabkot = useMemo(() => {
+    return [...dataset.produksi.kabkot].sort(
+      (a, b) => getRegionOfficialOrder(a) - getRegionOfficialOrder(b)
+    );
+  }, [dataset]);
 
   const activeRegion: RegionBlock = useMemo(() => {
     if (selectedRegionId === dataset.produksi.provinsi.regionId) {
@@ -97,7 +178,7 @@ export default function ProduksiSection({
 
   // Compute map data across all 15 Kab/Kota
   const mapRegionsData: MapRegionDatum[] = useMemo(() => {
-    const rawItems = dataset.produksi.kabkot.map((reg) => {
+    const rawItems = sortedKabkot.map((reg) => {
       let val: number | null = null;
       if (mapCommodityId === "cabai-rawit" && mapPeriod === "total2025") {
         const comp = dataset.produksi.cabaiRawitComparison.find(
@@ -147,7 +228,7 @@ export default function ProduksiSection({
         rank: rankIdx >= 0 ? rankIdx + 1 : null,
       };
     });
-  }, [dataset, mapCommodityId, mapPeriod]);
+  }, [dataset, sortedKabkot, mapCommodityId, mapPeriod]);
 
   const rankedRegions = useMemo(() => {
     return [...mapRegionsData]
@@ -171,8 +252,14 @@ export default function ProduksiSection({
     return provRow.values[mapPeriod];
   }, [dataset, mapCommodityId, mapPeriod]);
 
+  const sortedCabaiComparison = useMemo(() => {
+    return [...dataset.produksi.cabaiRawitComparison].sort(
+      (a, b) => getRegionOfficialOrder(a) - getRegionOfficialOrder(b)
+    );
+  }, [dataset]);
+
   const cabaiBarData = useMemo(() => {
-    return dataset.produksi.cabaiRawitComparison.map((c) => ({
+    return sortedCabaiComparison.map((c) => ({
       name: c.topoName
         .replace("Bolaang Mongondow ", "Bolmong ")
         .replace("Kepulauan ", "Kep. ")
@@ -181,7 +268,7 @@ export default function ProduksiSection({
       "2025": Number(c.total2025.toFixed(2)),
       "2026": Number(c.total2026.toFixed(2)),
     }));
-  }, [dataset]);
+  }, [sortedCabaiComparison]);
 
   const activeCompleteness = getBlockCompleteness(activeRegion);
 
@@ -206,7 +293,7 @@ export default function ProduksiSection({
                   komoditas
                 </span>{" "}
                 memiliki catatan angka • Klik peta atau tombol wilayah di bawah
-                untuk berpindah level
+                untuk berpindah level &amp; memfokuskan peta
               </p>
             </div>
 
@@ -218,7 +305,7 @@ export default function ProduksiSection({
               <button
                 type="button"
                 onClick={() =>
-                  setSelectedRegionId(dataset.produksi.provinsi.regionId)
+                  handleSelectRegion(dataset.produksi.provinsi.regionId)
                 }
                 className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold transition-all ${
                   selectedRegionId === dataset.produksi.provinsi.regionId
@@ -232,11 +319,11 @@ export default function ProduksiSection({
             </div>
           </div>
 
-          {/* Level 2: 13 Kabupaten/Kota utama */}
+          {/* Level 2: 15 Kabupaten/Kota sesuai urutan wilayah */}
           <div className="border-t border-slate-100 pt-3">
             <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
               <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
-                Level 2 — 13 Kabupaten / Kota (Sheet Produksi):
+                Level 2 — 15 Kabupaten / Kota :
               </span>
               <span className="text-[11px] text-slate-400">
                 Cabai Rawit 2026 sudah terisi penuh dari lampiran; komoditas lain
@@ -244,13 +331,13 @@ export default function ProduksiSection({
               </span>
             </div>
             <div className="flex flex-wrap gap-1.5">
-              {primary13.map((reg, idx) => {
+              {sortedKabkot.map((reg, idx) => {
                 const active = selectedRegionId === reg.regionId;
                 return (
                   <button
                     key={reg.regionId}
                     type="button"
-                    onClick={() => setSelectedRegionId(reg.regionId)}
+                    onClick={() => handleSelectRegion(reg.regionId)}
                     className={`inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-medium transition-all ${
                       active
                         ? "bg-slate-900 text-white shadow-sm"
@@ -265,31 +352,6 @@ export default function ProduksiSection({
                 );
               })}
             </div>
-
-            {extra2.length > 0 && (
-              <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-                <span className="text-[11px] font-medium text-slate-400">
-                  Wilayah tambahan (Lampiran Cabai Rawit & Peta Sulut):
-                </span>
-                {extra2.map((reg) => {
-                  const active = selectedRegionId === reg.regionId;
-                  return (
-                    <button
-                      key={reg.regionId}
-                      type="button"
-                      onClick={() => setSelectedRegionId(reg.regionId)}
-                      className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium transition ${
-                        active
-                          ? "bg-slate-800 text-white"
-                          : "border border-dashed border-slate-300 bg-slate-50 text-slate-600 hover:bg-slate-100"
-                      }`}
-                    >
-                      {reg.displayName}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
           </div>
         </div>
       </div>
@@ -392,7 +454,11 @@ export default function ProduksiSection({
           <SulutThematicMap
             regionsData={mapRegionsData}
             selectedRegionId={selectedRegionId}
-            onSelectRegion={(regId) => setSelectedRegionId(regId)}
+            focusVersion={focusVersion}
+            onSelectRegion={handleSelectRegion}
+            onResetToProvince={() =>
+              handleSelectRegion(dataset.produksi.provinsi.regionId)
+            }
             commodityName={activeCommodityDef.commodityName}
             periodLabel={periodLabel}
             unit={activeCommodityDef.unit || "kuintal"}
@@ -447,7 +513,7 @@ export default function ProduksiSection({
                   <button
                     key={item.regionId}
                     type="button"
-                    onClick={() => setSelectedRegionId(item.regionId)}
+                    onClick={() => handleSelectRegion(item.regionId)}
                     title={`${item.displayName} — ${formatNumberID(item.value)} ${
                       activeCommodityDef.unit || "kuintal"
                     }`}
@@ -713,7 +779,7 @@ export default function ProduksiSection({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {dataset.produksi.kabkot.map((reg) => {
+                {sortedKabkot.map((reg) => {
                   const row = reg.rows.find(
                     (r) => r.commodityId === mapCommodityId
                   );
@@ -722,20 +788,13 @@ export default function ProduksiSection({
                   return (
                     <tr
                       key={reg.regionId}
-                      onClick={() => setSelectedRegionId(reg.regionId)}
+                      onClick={() => handleSelectRegion(reg.regionId)}
                       className={`cursor-pointer transition-colors hover:bg-teal-50/40 ${
                         isSel ? "bg-teal-50/60" : ""
                       }`}
                     >
                       <td className="sticky left-0 z-10 bg-white px-3 py-2.5 font-semibold text-slate-900">
-                        <div className="flex items-center gap-1.5">
-                          <span>{reg.displayName}</span>
-                          {!reg.isPrimaryList && (
-                            <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-normal text-slate-500">
-                              Tambahan
-                            </span>
-                          )}
-                        </div>
+                        <span>{reg.displayName}</span>
                       </td>
                       {MONTH_KEYS.map((mk) => {
                         const val = row ? row.values[mk] : null;
@@ -823,14 +882,14 @@ export default function ProduksiSection({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {dataset.produksi.cabaiRawitComparison.map((c) => {
+                  {sortedCabaiComparison.map((c) => {
                     const diff = c.total2026 - c.total2025;
                     const pct =
                       c.total2025 > 0 ? (diff / c.total2025) * 100 : null;
                     return (
                       <tr
                         key={c.regionId}
-                        onClick={() => setSelectedRegionId(c.regionId)}
+                        onClick={() => handleSelectRegion(c.regionId)}
                         className="cursor-pointer hover:bg-teal-50/40"
                       >
                         <td className="px-3 py-2 font-semibold text-slate-900">

@@ -8,7 +8,7 @@ import {
   PkhDataset,
   RegionBlock,
 } from "./pkh-types";
-import { parseLocalizedNumber } from "./pkh-utils";
+import { getSum, parseLocalizedNumber } from "./pkh-utils";
 
 function cloneDataset(ds: PkhDataset): PkhDataset {
   return JSON.parse(JSON.stringify(ds)) as PkhDataset;
@@ -19,6 +19,34 @@ function normalizeText(val: unknown): string {
     .trim()
     .toLowerCase()
     .replace(/\s+/g, " ");
+}
+
+function parseSheetCellNumber(raw: unknown): number | null {
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw === "number") {
+    return Number.isFinite(raw) ? raw : null;
+  }
+  const cleaned = String(raw)
+    .replace(/rp\.?/gi, "")
+    .trim();
+  if (!cleaned || cleaned === "-" || cleaned === "—") return null;
+
+  // Tangani pemisah ribuan titik tanpa koma (mis. "33.768" atau "141.538")
+  if (/^-?\d{1,3}(\.\d{3})+$/.test(cleaned)) {
+    const n = Number(cleaned.replace(/\./g, ""));
+    return Number.isFinite(n) ? n : null;
+  }
+
+  return parseLocalizedNumber(cleaned);
+}
+
+export function extractSpreadsheetId(urlOrId: string): string | null {
+  const trimmed = urlOrId.trim();
+  if (!trimmed) return null;
+  const match = trimmed.match(/\/spreadsheets\/d\/([a-zA-Z0-9-_]+)/);
+  if (match?.[1]) return match[1];
+  if (/^[a-zA-Z0-9-_]{20,}$/.test(trimmed)) return trimmed;
+  return null;
 }
 
 function matchCommodityId(rawName: unknown): string | null {
@@ -44,7 +72,11 @@ function matchRegionId(
   const s = normalizeText(rawHeader);
   if (!s || s.startsWith("data ") || s.startsWith("produksi cabai")) return null;
 
-  if (s === "provinsi" || s === "provinsi sulawesi utara" || s === "sulawesi utara") {
+  if (
+    s === "provinsi" ||
+    s === "provinsi sulawesi utara" ||
+    s === "sulawesi utara"
+  ) {
     return "sulawesi-utara";
   }
 
@@ -103,11 +135,12 @@ function applyRowsToBlock(
       continue;
     }
 
-    // Check if commodity row (col 1 is usually Komoditas, or col 0 is No.)
     const commodityId = matchCommodityId(row[1]) ?? matchCommodityId(row[0]);
     if (!commodityId) continue;
 
-    const targetRow = block.rows.find((item) => item.commodityId === commodityId);
+    const targetRow = block.rows.find(
+      (item) => item.commodityId === commodityId
+    );
     if (!targetRow) continue;
 
     const unitText = String(row[2] ?? "").trim();
@@ -119,19 +152,12 @@ function applyRowsToBlock(
       for (const mk of MONTH_KEYS) {
         const colIdx = monthCols[mk];
         if (colIdx !== undefined) {
-          const parsed = parseLocalizedNumber(row[colIdx]);
-          if (parsed !== null) {
-            targetRow.values[mk] = parsed;
-          }
+          targetRow.values[mk] = parseSheetCellNumber(row[colIdx]);
         }
       }
     } else {
-      // Fallback columns 3..14
       MONTH_KEYS.forEach((mk, i) => {
-        const parsed = parseLocalizedNumber(row[3 + i]);
-        if (parsed !== null) {
-          targetRow.values[mk] = parsed;
-        }
+        targetRow.values[mk] = parseSheetCellNumber(row[3 + i]);
       });
     }
 
@@ -173,7 +199,8 @@ function parseSheetBlocks(
   let updatedRegions = 0;
   for (let i = 0; i < markers.length; i++) {
     const current = markers[i];
-    const nextRow = i + 1 < markers.length ? markers[i + 1].rowIdx : sheetRows.length;
+    const nextRow =
+      i + 1 < markers.length ? markers[i + 1].rowIdx : sheetRows.length;
     const targetBlock = blocks.find((b) => b.regionId === current.regionId);
     if (targetBlock) {
       applyRowsToBlock(targetBlock, sheetRows, current.rowIdx + 1, nextRow);
@@ -183,14 +210,81 @@ function parseSheetBlocks(
   return updatedRegions;
 }
 
-export async function parseExcelFileToDataset(
-  file: File,
+function parseCabaiAttachmentSheet(
+  sheetRows: unknown[][],
+  dataset: PkhDataset
+): boolean {
+  let activeYear: 2025 | 2026 | null = null;
+  let monthCols: Partial<Record<MonthKey, number>> = {};
+  let updated = false;
+
+  for (const row of sheetRows) {
+    const firstCell = normalizeText(row[0]);
+    if (firstCell === "2025") {
+      activeYear = 2025;
+      monthCols = {};
+      continue;
+    }
+    if (firstCell === "2026") {
+      activeYear = 2026;
+      monthCols = {};
+      continue;
+    }
+
+    const detected = detectMonthColumns(row);
+    if (Object.keys(detected).length >= 6) {
+      monthCols = detected;
+      continue;
+    }
+
+    if (!activeYear || Object.keys(monthCols).length === 0) continue;
+
+    const regionId = matchRegionId(row[0], dataset.produksi.kabkot);
+    if (!regionId) continue;
+
+    const compRow = dataset.produksi.cabaiRawitComparison.find(
+      (c) => c.regionId === regionId
+    );
+    if (!compRow) continue;
+
+    const targetValues =
+      activeYear === 2025 ? compRow.values2025 : compRow.values2026;
+
+    for (const mk of MONTH_KEYS) {
+      const colIdx = monthCols[mk];
+      if (colIdx !== undefined) {
+        targetValues[mk] = parseSheetCellNumber(row[colIdx]);
+      }
+    }
+
+    const computedSum = getSum(targetValues) ?? 0;
+    if (activeYear === 2025) {
+      compRow.total2025 = computedSum;
+    } else {
+      compRow.total2026 = computedSum;
+      const kabBlock = dataset.produksi.kabkot.find(
+        (k) => k.regionId === regionId
+      );
+      const cabaiRow = kabBlock?.rows.find(
+        (r) => r.commodityId === "cabai-rawit"
+      );
+      if (cabaiRow) {
+        cabaiRow.values = { ...targetValues };
+      }
+    }
+    updated = true;
+  }
+
+  return updated;
+}
+
+export function parseWorkbookBufferToDataset(
+  buffer: ArrayBuffer,
   baseDataset: PkhDataset = INITIAL_PKH_DATASET
-): Promise<{
+): {
   dataset: PkhDataset;
   summary: string[];
-}> {
-  const buffer = await file.arrayBuffer();
+} {
   const workbook = XLSX.read(buffer, { type: "array" });
   const next = cloneDataset(baseDataset);
   const summary: string[] = [];
@@ -211,7 +305,9 @@ export async function parseExcelFileToDataset(
     } else if (lower.includes("produksi")) {
       const blocks = [next.produksi.provinsi, ...next.produksi.kabkot];
       const count = parseSheetBlocks(rows, blocks, next.produksi.provinsi);
-      summary.push(`Sheet "${sheetName}": ${count} blok wilayah Produksi diproses`);
+      summary.push(
+        `Sheet "${sheetName}": ${count} blok wilayah Produksi diproses`
+      );
     } else if (lower.includes("konsumsi")) {
       const count = parseSheetBlocks(
         rows,
@@ -219,39 +315,29 @@ export async function parseExcelFileToDataset(
         next.konsumsi.provinsi
       );
       summary.push(`Sheet "${sheetName}": ${count} blok Konsumsi diproses`);
-    }
-  }
-
-  if (summary.length === 0 && workbook.SheetNames.length > 0) {
-    // Fallback: try detecting by content in first sheet
-    const firstWs = workbook.Sheets[workbook.SheetNames[0]];
-    const rows = XLSX.utils.sheet_to_json<unknown[]>(firstWs, {
-      header: 1,
-      raw: true,
-      defval: null,
-    });
-    const textBlob = rows
-      .slice(0, 15)
-      .flat()
-      .map((x) => normalizeText(x))
-      .join(" ");
-
-    if (textBlob.includes("konsumsi")) {
-      parseSheetBlocks(rows, [next.konsumsi.provinsi], next.konsumsi.provinsi);
-      summary.push(`Sheet "${workbook.SheetNames[0]}" dideteksi sebagai Konsumsi`);
-    } else if (textBlob.includes("produksi")) {
-      const blocks = [next.produksi.provinsi, ...next.produksi.kabkot];
-      parseSheetBlocks(rows, blocks, next.produksi.provinsi);
-      summary.push(`Sheet "${workbook.SheetNames[0]}" dideteksi sebagai Produksi`);
-    } else {
-      const blocks = [next.harga.provinsi, ...next.harga.kabkot];
-      parseSheetBlocks(rows, blocks, next.harga.provinsi);
-      summary.push(`Sheet "${workbook.SheetNames[0]}" dideteksi sebagai Harga`);
+    } else if (lower.includes("sheet4") || lower.includes("cabai")) {
+      const ok = parseCabaiAttachmentSheet(rows, next);
+      if (ok) {
+        summary.push(
+          `Sheet "${sheetName}": Lampiran Cabai Rawit 2025–2026 disinkronkan`
+        );
+      }
     }
   }
 
   next.updatedAt = new Date().toISOString().slice(0, 10);
   return { dataset: next, summary };
+}
+
+export async function parseExcelFileToDataset(
+  file: File,
+  baseDataset: PkhDataset = INITIAL_PKH_DATASET
+): Promise<{
+  dataset: PkhDataset;
+  summary: string[];
+}> {
+  const buffer = await file.arrayBuffer();
+  return parseWorkbookBufferToDataset(buffer, baseDataset);
 }
 
 function buildSheetMatrix(

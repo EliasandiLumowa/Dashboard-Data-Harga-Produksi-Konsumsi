@@ -7,6 +7,39 @@ import {
   RegionBlock,
 } from "./pkh-types";
 
+export const BASE_DATA_YEAR = 2026;
+export const AVAILABLE_YEARS = [2024, 2025, 2026, 2027, 2028];
+
+export function createEmptyMonthlyValues(): MonthlyValues {
+  return {
+    jan: null,
+    feb: null,
+    mar: null,
+    apr: null,
+    mei: null,
+    jun: null,
+    jul: null,
+    ags: null,
+    sep: null,
+    okt: null,
+    nov: null,
+    des: null,
+  };
+}
+
+export function getRowValuesByYear(
+  row: CommodityRow,
+  year: number = BASE_DATA_YEAR
+): MonthlyValues {
+  if (row.valuesByYear && row.valuesByYear[year]) {
+    return row.valuesByYear[year];
+  }
+  if (year === BASE_DATA_YEAR) {
+    return row.values;
+  }
+  return createEmptyMonthlyValues();
+}
+
 export function formatRupiah(val: number | null | undefined): string {
   if (val === null || val === undefined || Number.isNaN(val)) return "—";
   return new Intl.NumberFormat("id-ID", {
@@ -115,12 +148,16 @@ export function getMinMax(values: MonthlyValues): {
   return { min, minMonth, max, maxMonth };
 }
 
-export function getRowCompleteness(row: CommodityRow): {
+export function getRowCompleteness(
+  row: CommodityRow,
+  year: number = BASE_DATA_YEAR
+): {
   filledCount: number;
   totalMonths: number;
   pct: number;
 } {
-  const filledCount = getFilledMonths(row.values).length;
+  const values = getRowValuesByYear(row, year);
+  const filledCount = getFilledMonths(values).length;
   return {
     filledCount,
     totalMonths: 12,
@@ -128,7 +165,10 @@ export function getRowCompleteness(row: CommodityRow): {
   };
 }
 
-export function getBlockCompleteness(block: RegionBlock): {
+export function getBlockCompleteness(
+  block: RegionBlock,
+  year: number = BASE_DATA_YEAR
+): {
   filledRows: number;
   totalRows: number;
   filledCells: number;
@@ -141,7 +181,8 @@ export function getBlockCompleteness(block: RegionBlock): {
   const totalCells = totalRows * 12;
 
   for (const row of block.rows) {
-    const count = getFilledMonths(row.values).length;
+    const values = getRowValuesByYear(row, year);
+    const count = getFilledMonths(values).length;
     if (count > 0) filledRows += 1;
     filledCells += count;
   }
@@ -155,11 +196,14 @@ export function getBlockCompleteness(block: RegionBlock): {
   };
 }
 
-export function getDatasetCompleteness(dataset: PkhDataset) {
+export function getDatasetCompleteness(
+  dataset: PkhDataset,
+  year: number = BASE_DATA_YEAR
+) {
   const hargaBlocks = [dataset.harga.provinsi, ...dataset.harga.kabkot];
   const hargaStats = hargaBlocks.reduce(
     (acc, b) => {
-      const c = getBlockCompleteness(b);
+      const c = getBlockCompleteness(b, year);
       return {
         filled: acc.filled + c.filledCells,
         total: acc.total + c.totalCells,
@@ -171,7 +215,7 @@ export function getDatasetCompleteness(dataset: PkhDataset) {
   const prodBlocks = [dataset.produksi.provinsi, ...dataset.produksi.kabkot];
   const prodStats = prodBlocks.reduce(
     (acc, b) => {
-      const c = getBlockCompleteness(b);
+      const c = getBlockCompleteness(b, year);
       return {
         filled: acc.filled + c.filledCells,
         total: acc.total + c.totalCells,
@@ -180,13 +224,13 @@ export function getDatasetCompleteness(dataset: PkhDataset) {
     { filled: 0, total: 0 }
   );
 
-  const consStats = getBlockCompleteness(dataset.konsumsi.provinsi);
+  const consStats = getBlockCompleteness(dataset.konsumsi.provinsi, year);
 
   return {
     hargaPct: Math.round((hargaStats.filled / Math.max(hargaStats.total, 1)) * 100),
     produksiPct: Math.round((prodStats.filled / Math.max(prodStats.total, 1)) * 100),
     konsumsiPct: consStats.pct,
-    produksiProvPct: getBlockCompleteness(dataset.produksi.provinsi).pct,
+    produksiProvPct: getBlockCompleteness(dataset.produksi.provinsi, year).pct,
   };
 }
 
@@ -198,21 +242,17 @@ export function parseLocalizedNumber(raw: unknown): number | null {
   const str = String(raw).trim();
   if (!str || str === "-" || str === "—") return null;
 
-  // Handle Indonesian formatted string like "14.515,18" vs standard "14515.18"
   const hasComma = str.includes(",");
   const hasDot = str.includes(".");
   let normalized = str.replace(/\s+/g, "");
 
   if (hasComma && hasDot) {
-    // e.g., "14.515,18" -> remove thousand dots, comma -> dot
     if (normalized.lastIndexOf(",") > normalized.lastIndexOf(".")) {
       normalized = normalized.replace(/\./g, "").replace(",", ".");
     } else {
-      // e.g., "14,515.18"
       normalized = normalized.replace(/,/g, "");
     }
   } else if (hasComma) {
-    // e.g., "14515,18"
     normalized = normalized.replace(",", ".");
   }
 
