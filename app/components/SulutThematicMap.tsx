@@ -4,6 +4,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { feature } from "topojson-client";
 import type { Topology, GeometryCollection } from "topojson-specification";
 import {
+  Building2,
   Compass,
   Focus,
   Info,
@@ -11,19 +12,33 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import { formatNumberID } from "../lib/pkh-utils";
+import { formatNumberID, formatRupiah } from "../lib/pkh-utils";
+
+export type MapDisplayMode = "produksi" | "harga" | "harga-produksi";
+
+export interface ProvinceMapDatum {
+  regionId: string;
+  displayName: string;
+  value: number | null; // Nilai Total Produksi Provinsi
+  hargaValue: number | null; // Nilai Rata-rata Harga Provinsi
+}
 
 export interface MapRegionDatum {
   topoName: string;
   regionId: string;
   displayName: string;
-  value: number | null;
+  value: number | null; // Nilai Produksi (Total)
   sharePct: number | null;
   rank: number | null;
   isPrimaryList: boolean;
+  hargaValue?: number | null; // Nilai Harga (Rata-rata)
+  hargaRank?: number | null;
+  inTop5Prod?: boolean;
+  inTop5Harga?: boolean;
 }
 
 interface SulutThematicMapProps {
+  provinceDatum?: ProvinceMapDatum;
   regionsData: MapRegionDatum[];
   selectedRegionId: string;
   focusVersion?: number;
@@ -32,6 +47,8 @@ interface SulutThematicMapProps {
   commodityName: string;
   periodLabel: string;
   unit: string;
+  mapMode: MapDisplayMode;
+  onChangeMapMode: (mode: MapDisplayMode) => void;
 }
 
 interface GeoFeature {
@@ -66,7 +83,7 @@ const PRESET_BOUNDS: Record<
   islands: { minLon: 125.0, maxLon: 127.3, minLat: 1.95, maxLat: 5.7 },
 };
 
-const TIER_STYLES: Record<
+const PROD_TIER_STYLES: Record<
   TierKey,
   { label: string; color: string; badgeClass: string }
 > = {
@@ -87,6 +104,27 @@ const TIER_STYLES: Record<
   },
 };
 
+const HARGA_TIER_STYLES: Record<
+  TierKey,
+  { label: string; color: string; badgeClass: string }
+> = {
+  low: {
+    label: "Rendah",
+    color: "#fde68a", // amber-200
+    badgeClass: "bg-amber-50 text-amber-800 border-amber-200",
+  },
+  medium: {
+    label: "Menengah",
+    color: "#f59e0b", // amber-500
+    badgeClass: "bg-amber-100 text-amber-900 border-amber-300",
+  },
+  high: {
+    label: "Tinggi",
+    color: "#b45309", // amber-700
+    badgeClass: "bg-amber-700 text-white border-amber-800",
+  },
+};
+
 const SHORT_LABELS: Record<string, string> = {
   "Bolaang Mongondow": "Bolmong",
   Minahasa: "Minahasa",
@@ -104,6 +142,90 @@ const SHORT_LABELS: Record<string, string> = {
   Tomohon: "Tomohon",
   Kotamobagu: "Kotamobagu",
 };
+
+function formatCompactPriceLabel(val: number): string {
+  if (val >= 1000) {
+    return `Rp ${(val / 1000).toFixed(1).replace(".", ",")}rb`;
+  }
+  return `Rp ${Math.round(val)}`;
+}
+
+function formatCompactProdLabel(val: number): string {
+  if (val >= 1000) {
+    return `${(val / 1000).toFixed(1).replace(".", ",")}rb kw`;
+  }
+  return `${formatNumberID(val, 0)} kw`;
+}
+
+function computeQuantileTiers(
+  values: (number | null | undefined)[],
+  styles: Record<TierKey, { label: string; color: string; badgeClass: string }>,
+  formatValue: (v: number) => string
+): { lowMax: number; midMax: number; tiers: LegendTier[] } {
+  const positives = values
+    .filter((v): v is number => v !== null && v !== undefined && v > 0)
+    .sort((a, b) => a - b);
+
+  if (positives.length === 0) {
+    return { lowMax: 0, midMax: 0, tiers: [] };
+  }
+
+  const min = positives[0];
+  const max = positives[positives.length - 1];
+
+  if (min === max) {
+    return {
+      lowMax: min,
+      midMax: max,
+      tiers: [
+        {
+          key: "medium",
+          ...styles.medium,
+          rangeText: formatValue(min),
+        },
+      ],
+    };
+  }
+
+  const lowIdx = Math.max(0, Math.floor(positives.length / 3) - 1);
+  const midIdx = Math.max(
+    lowIdx + 1,
+    Math.floor((2 * positives.length) / 3) - 1
+  );
+
+  let computedLowMax = positives[lowIdx];
+  let computedMidMax = positives[Math.min(positives.length - 1, midIdx)];
+
+  if (computedLowMax >= computedMidMax || computedMidMax >= max) {
+    const step = (max - min) / 3;
+    computedLowMax = min + step;
+    computedMidMax = min + step * 2;
+  }
+
+  return {
+    lowMax: computedLowMax,
+    midMax: computedMidMax,
+    tiers: [
+      {
+        key: "low",
+        ...styles.low,
+        rangeText: `${formatValue(min)} – ${formatValue(computedLowMax)}`,
+      },
+      {
+        key: "medium",
+        ...styles.medium,
+        rangeText: `> ${formatValue(computedLowMax)} – ${formatValue(
+          computedMidMax
+        )}`,
+      },
+      {
+        key: "high",
+        ...styles.high,
+        rangeText: `> ${formatValue(computedMidMax)} – ${formatValue(max)}`,
+      },
+    ],
+  };
+}
 
 function getRingAreaAndCentroid(ring: number[][]): {
   area: number;
@@ -183,14 +305,12 @@ function getFeatureBounds(geom: GeoFeature["geometry"]): {
     return PRESET_BOUNDS.mainland;
   }
 
-  // Batas minimum span agar wilayah kota yang kecil (seperti Kotamobagu/Tomohon) tetap proporsional
   const minSpan = 0.16;
   const centerLon = (minLon + maxLon) / 2;
   const centerLat = (minLat + maxLat) / 2;
   const lonSpan = Math.max(maxLon - minLon, minSpan);
   const latSpan = Math.max(maxLat - minLat, minSpan);
 
-  // Margin 24% di sekeliling wilayah terpilih
   const padLon = lonSpan * 0.24;
   const padLat = latSpan * 0.24;
 
@@ -203,6 +323,7 @@ function getFeatureBounds(geom: GeoFeature["geometry"]): {
 }
 
 export default function SulutThematicMap({
+  provinceDatum,
   regionsData,
   selectedRegionId,
   focusVersion = 0,
@@ -211,6 +332,8 @@ export default function SulutThematicMap({
   commodityName,
   periodLabel,
   unit,
+  mapMode,
+  onChangeMapMode,
 }: SulutThematicMapProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [features, setFeatures] = useState<GeoFeature[]>([]);
@@ -260,7 +383,10 @@ export default function SulutThematicMap({
     [regionsData, selectedRegionId]
   );
 
-  // Otomatis fokus ke Kab/Kota saat dipilih dari filter, atau kembali ke tampilan provinsi saat level 1 dipilih
+  const isProvinceSelected = Boolean(
+    provinceDatum && selectedRegionId === provinceDatum.regionId
+  );
+
   useEffect(() => {
     if (selectedDatum) {
       setFocusOnSelected(true);
@@ -283,93 +409,48 @@ export default function SulutThematicMap({
     focusOnSelected && selectedDatum && selectedFeature
   );
 
-  // Compute 3-tier classification (Rendah, Menengah, Tinggi) & exact ranges
-  const { lowMax, midMax, legendTiers } = useMemo(() => {
-    const positives = regionsData
-      .map((d) => d.value)
-      .filter((v): v is number => v !== null && v > 0)
-      .sort((a, b) => a - b);
+  const showProduksi = mapMode === "produksi" || mapMode === "harga-produksi";
+  const showHarga = mapMode === "harga" || mapMode === "harga-produksi";
 
+  // Klasifikasi Kuantil 3 Kelas untuk Produksi (Total)
+  const prodScale = useMemo(() => {
+    const activeProdVals = regionsData
+      .filter((d) => (mapMode === "harga-produksi" ? d.inTop5Prod : true))
+      .map((d) => d.value);
     const unitLabel = unit || "kuintal";
-
-    if (positives.length === 0) {
-      return {
-        lowMax: 0,
-        midMax: 0,
-        legendTiers: [] as LegendTier[],
-      };
-    }
-
-    const min = positives[0];
-    const max = positives[positives.length - 1];
-
-    if (min === max) {
-      return {
-        lowMax: min,
-        midMax: max,
-        legendTiers: [
-          {
-            key: "medium",
-            ...TIER_STYLES.medium,
-            rangeText: `${formatNumberID(min)} ${unitLabel}`,
-          },
-        ] as LegendTier[],
-      };
-    }
-
-    const lowIdx = Math.max(0, Math.floor(positives.length / 3) - 1);
-    const midIdx = Math.max(
-      lowIdx + 1,
-      Math.floor((2 * positives.length) / 3) - 1
+    return computeQuantileTiers(
+      activeProdVals,
+      PROD_TIER_STYLES,
+      (v) => `${formatNumberID(v)} ${unitLabel}`
     );
+  }, [regionsData, mapMode, unit]);
 
-    let computedLowMax = positives[lowIdx];
-    let computedMidMax = positives[Math.min(positives.length - 1, midIdx)];
+  // Klasifikasi Kuantil 3 Kelas untuk Harga (Rata-rata 5 Area)
+  const hargaScale = useMemo(() => {
+    const activeHargaVals = regionsData
+      .filter((d) => d.inTop5Harga)
+      .map((d) => d.hargaValue);
+    return computeQuantileTiers(
+      activeHargaVals,
+      HARGA_TIER_STYLES,
+      (v) => formatRupiah(v)
+    );
+  }, [regionsData]);
 
-    if (computedLowMax >= computedMidMax || computedMidMax >= max) {
-      const step = (max - min) / 3;
-      computedLowMax = min + step;
-      computedMidMax = min + step * 2;
-    }
-
-    const tiers: LegendTier[] = [
-      {
-        key: "low",
-        ...TIER_STYLES.low,
-        rangeText: `${formatNumberID(min)} – ${formatNumberID(computedLowMax)} ${unitLabel}`,
-      },
-      {
-        key: "medium",
-        ...TIER_STYLES.medium,
-        rangeText: `> ${formatNumberID(computedLowMax)} – ${formatNumberID(computedMidMax)} ${unitLabel}`,
-      },
-      {
-        key: "high",
-        ...TIER_STYLES.high,
-        rangeText: `> ${formatNumberID(computedMidMax)} – ${formatNumberID(max)} ${unitLabel}`,
-      },
-    ];
-
-    return {
-      lowMax: computedLowMax,
-      midMax: computedMidMax,
-      legendTiers: tiers,
-    };
-  }, [regionsData, unit]);
-
-  const getTierForValue = (val: number | null | undefined): TierKey | null => {
+  const getProdTier = (val: number | null | undefined): TierKey | null => {
     if (val === null || val === undefined || val <= 0) return null;
-    if (legendTiers.length === 1) return legendTiers[0].key;
-    if (val <= lowMax) return "low";
-    if (val <= midMax) return "medium";
+    if (prodScale.tiers.length === 1) return prodScale.tiers[0].key;
+    if (val <= prodScale.lowMax) return "low";
+    if (val <= prodScale.midMax) return "medium";
     return "high";
   };
 
-  const getColorForValue = (val: number | null | undefined): string => {
-    if (val === null || val === undefined) return "#f1f5f9";
-    if (val <= 0) return "#f0fdfa";
-    const tier = getTierForValue(val);
-    return tier ? TIER_STYLES[tier].color : TIER_STYLES.medium.color;
+  const getHargaTier = (val: number | null | undefined): TierKey | null => {
+    if (val === null || val === undefined || val <= 0) return null;
+    if (hargaScale.tiers.length === 1) return hargaScale.tiers[0].key;
+    if (val <= hargaScale.lowMax) return "low";
+    if (val <= hargaScale.midMax) return "medium";
+    return "high";
   };
 
   const SVG_W = 880;
@@ -426,19 +507,42 @@ export default function SulutThematicMap({
   const hoveredDatum = hoveredTopoName
     ? dataByTopoName.get(hoveredTopoName)
     : null;
-  const hoveredTier = hoveredDatum ? getTierForValue(hoveredDatum.value) : null;
+  const hoveredProdTier = hoveredDatum
+    ? getProdTier(hoveredDatum.value)
+    : null;
+  const hoveredHargaTier = hoveredDatum
+    ? getHargaTier(hoveredDatum.hargaValue)
+    : null;
 
   const containerWidth = containerRef.current?.clientWidth ?? 900;
+
+  const mapTitle =
+    mapMode === "harga"
+      ? `Peta Tematik Harga (Provinsi & 5 Area) — ${commodityName}`
+      : mapMode === "harga-produksi"
+      ? `Peta Perbandingan Harga & Produksi (Provinsi + 5 Area) — ${commodityName}`
+      : `Peta Tematik Produksi — ${commodityName}`;
+
+  const activeAreaCountText =
+    mapMode === "harga"
+      ? `Provinsi + ${regionsData.filter((r) => r.inTop5Harga).length}/5 area harga`
+      : mapMode === "harga-produksi"
+      ? `Provinsi + ${regionsData.filter((r) => r.inTop5Prod).length} area produksi & ${
+          regionsData.filter((r) => r.inTop5Harga).length
+        } area harga`
+      : `Provinsi + ${
+          regionsData.filter((r) => r.value !== null && r.value > 0).length
+        }/15 wilayah terisi`;
 
   return (
     <div className="flex flex-col rounded-2xl border border-slate-200 bg-white shadow-sm">
       {/* Header & View Controls */}
-      <div className="flex flex-col gap-3 border-b border-slate-100 p-4 sm:flex-row sm:items-center sm:justify-between">
+      <div className="flex flex-col gap-3 border-b border-slate-100 p-4 lg:flex-row lg:items-center lg:justify-between">
         <div>
           <div className="flex flex-wrap items-center gap-2">
             <Compass className="h-4 w-4 text-teal-600" />
             <h3 className="text-sm font-bold text-slate-900">
-              Peta Tematik Produksi — {commodityName}
+              {mapTitle}
               {isRegionFocused && selectedDatum
                 ? ` (${selectedDatum.displayName})`
                 : ""}
@@ -454,13 +558,46 @@ export default function SulutThematicMap({
             Periode:{" "}
             <span className="font-semibold text-slate-700">{periodLabel}</span>{" "}
             •{" "}
-            {isRegionFocused
-              ? "Menampilkan fokus wilayah terpilih • Klik preset tampilan atau level Provinsi untuk melihat semua wilayah"
-              : "Klik wilayah pada peta untuk memfokuskan tampilan & detail tabel"}
+            {mapMode === "harga"
+              ? "Menampilkan Provinsi Sulawesi Utara & 5 area pemantauan harga (rata-rata Rp/Kg)"
+              : mapMode === "harga-produksi"
+              ? "Menampilkan Provinsi Sulawesi Utara, 5 area produksi (total) & 5 area harga (rata-rata)"
+              : "Klik wilayah pada peta atau kartu Provinsi untuk memfokuskan tampilan & detail tabel"}
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-2">
+          {/* Filter Mode: Produksi | Harga | Harga & Produksi */}
+          <div className="inline-flex rounded-xl border border-slate-200 bg-slate-100 p-1">
+            {(
+              [
+                { id: "produksi", label: "Produksi" },
+                { id: "harga", label: "Harga" },
+                { id: "harga-produksi", label: "Harga & Produksi" },
+              ] as const
+            ).map((m) => {
+              const active = mapMode === m.id;
+              return (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => onChangeMapMode(m.id)}
+                  className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold transition ${
+                    active
+                      ? m.id === "harga"
+                        ? "bg-amber-600 text-white shadow-sm"
+                        : m.id === "harga-produksi"
+                        ? "bg-slate-900 text-white shadow-sm"
+                        : "bg-teal-700 text-white shadow-sm"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  {m.label}
+                </button>
+              );
+            })}
+          </div>
+
           {isRegionFocused && onResetToProvince && (
             <button
               type="button"
@@ -534,7 +671,7 @@ export default function SulutThematicMap({
         </div>
       </div>
 
-      {/* SVG Map Canvas + Bottom-Left Range Legend Card */}
+      {/* SVG Map Canvas + Province Card + Legend Cards */}
       <div
         ref={containerRef}
         className="relative overflow-hidden bg-gradient-to-b from-sky-50/70 via-slate-50/40 to-sky-50/60"
@@ -547,6 +684,72 @@ export default function SulutThematicMap({
         }}
         onMouseLeave={() => setHoveredTopoName(null)}
       >
+        {/* Top-Left Interactive Area Card: Provinsi Sulawesi Utara */}
+        {provinceDatum && (
+          <button
+            type="button"
+            onClick={() => onSelectRegion(provinceDatum.regionId)}
+            title="Klik untuk menampilkan tabel tingkat Provinsi Sulawesi Utara"
+            className={`m-3 flex flex-col rounded-xl border bg-white/95 p-3 text-left shadow-md backdrop-blur-sm transition sm:absolute sm:top-3 sm:left-3 sm:z-10 sm:m-0 sm:min-w-[245px] ${
+              isProvinceSelected
+                ? mapMode === "harga"
+                  ? "border-amber-600 ring-2 ring-amber-500/20"
+                  : "border-teal-600 ring-2 ring-teal-500/20"
+                : "border-slate-200/90 hover:border-teal-400"
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-1.5">
+              <div className="flex items-center gap-1.5">
+                <Building2
+                  className={`h-3.5 w-3.5 ${
+                    mapMode === "harga" ? "text-amber-600" : "text-teal-700"
+                  }`}
+                />
+                <span className="text-[11px] font-bold text-slate-900">
+                  {provinceDatum.displayName}
+                </span>
+              </div>
+              <span
+                className={`rounded px-1.5 py-0.5 text-[9.5px] font-bold uppercase ${
+                  isProvinceSelected
+                    ? mapMode === "harga"
+                      ? "bg-amber-100 text-amber-900"
+                      : "bg-teal-100 text-teal-900"
+                    : "bg-slate-100 text-slate-600"
+                }`}
+              >
+                {isProvinceSelected ? "Provinsi • Aktif" : "Area Provinsi"}
+              </span>
+            </div>
+
+            <div className="mt-2 space-y-1 text-[11px]">
+              {showProduksi && (
+                <div className="flex items-baseline justify-between gap-3">
+                  <span className="text-slate-500">Total Produksi:</span>
+                  <span className="font-bold tabular-nums text-teal-800">
+                    {provinceDatum.value !== null
+                      ? `${formatNumberID(provinceDatum.value)} ${
+                          unit || "kuintal"
+                        }`
+                      : "Belum tersedia"}
+                  </span>
+                </div>
+              )}
+
+              {showHarga && (
+                <div className="flex items-baseline justify-between gap-3">
+                  <span className="text-slate-500">Rata-rata Harga:</span>
+                  <span className="font-bold tabular-nums text-amber-800">
+                    {provinceDatum.hargaValue !== null
+                      ? formatRupiah(provinceDatum.hargaValue)
+                      : "Belum tersedia"}
+                  </span>
+                </div>
+              )}
+            </div>
+          </button>
+        )}
+
         {loadError ? (
           <div className="flex h-[420px] items-center justify-center p-6 text-center text-xs text-rose-600">
             Gagal memuat batas wilayah Sulawesi Utara: {loadError}
@@ -558,9 +761,9 @@ export default function SulutThematicMap({
         ) : (
           <svg
             viewBox={`0 0 ${SVG_W} ${SVG_H}`}
-            className="h-[420px] w-full select-none sm:h-[460px]"
+            className="h-[430px] w-full select-none sm:h-[470px]"
             role="img"
-            aria-label={`Peta Tematik ${commodityName} Sulawesi Utara`}
+            aria-label={mapTitle}
           >
             <defs>
               <pattern
@@ -579,6 +782,18 @@ export default function SulutThematicMap({
                   stroke="#cbd5e1"
                   strokeWidth="1.5"
                 />
+              </pattern>
+
+              {/* Pola diagonal kombinasi Teal (Produksi) + Amber (Harga) jika wilayah masuk keduanya */}
+              <pattern
+                id="sulut-dual-pattern"
+                width="10"
+                height="10"
+                patternTransform="rotate(45 0 0)"
+                patternUnits="userSpaceOnUse"
+              >
+                <rect width="5" height="10" fill="#14b8a6" />
+                <rect x="5" width="5" height="10" fill="#f59e0b" />
               </pattern>
             </defs>
 
@@ -605,14 +820,35 @@ export default function SulutThematicMap({
                 );
               }
 
-              const hasValue = datum && datum.value !== null;
-              const fillColor = isDimmed
-                ? "#f8fafc"
-                : hasValue
-                ? getColorForValue(datum.value)
-                : isSelected
-                ? "#ccfbf1"
-                : "url(#sulut-nodata-hatch)";
+              const activeProd =
+                mapMode === "produksi"
+                  ? datum && datum.value !== null && datum.value > 0
+                  : mapMode === "harga-produksi"
+                  ? Boolean(datum?.inTop5Prod && datum.value !== null)
+                  : false;
+
+              const activeHarga =
+                (mapMode === "harga" || mapMode === "harga-produksi") &&
+                Boolean(datum?.inTop5Harga && datum.hargaValue !== null);
+
+              let fillColor = "url(#sulut-nodata-hatch)";
+              if (isDimmed) {
+                fillColor = "#f8fafc";
+              } else if (activeProd && activeHarga) {
+                fillColor = "url(#sulut-dual-pattern)";
+              } else if (activeHarga) {
+                const hTier = getHargaTier(datum?.hargaValue);
+                fillColor = hTier
+                  ? HARGA_TIER_STYLES[hTier].color
+                  : HARGA_TIER_STYLES.medium.color;
+              } else if (activeProd) {
+                const pTier = getProdTier(datum?.value);
+                fillColor = pTier
+                  ? PROD_TIER_STYLES[pTier].color
+                  : PROD_TIER_STYLES.medium.color;
+              } else if (isSelected) {
+                fillColor = mapMode === "harga" ? "#fef3c7" : "#ccfbf1";
+              }
 
               return (
                 <path
@@ -624,12 +860,24 @@ export default function SulutThematicMap({
                       ? "#0f172a"
                       : isDimmed
                       ? "#cbd5e1"
+                      : activeProd && activeHarga
+                      ? "#78350f"
                       : isHovered
-                      ? "#0f766e"
+                      ? mapMode === "harga"
+                        ? "#b45309"
+                        : "#0f766e"
                       : "#64748b"
                   }
                   strokeWidth={
-                    isSelected ? 2.4 : isDimmed ? 0.6 : isHovered ? 1.6 : 0.75
+                    isSelected
+                      ? 2.4
+                      : isDimmed
+                      ? 0.6
+                      : activeProd && activeHarga
+                      ? 1.5
+                      : isHovered
+                      ? 1.6
+                      : 0.75
                   }
                   strokeLinejoin="round"
                   className="cursor-pointer transition-all duration-150"
@@ -658,7 +906,6 @@ export default function SulutThematicMap({
               const datum = dataByTopoName.get(topoName);
               const isSelected = datum?.regionId === selectedRegionId;
 
-              // Saat fokus ke 1 Kab/Kota, hanya tampilkan label wilayah yang dipilih
               if (isRegionFocused && !isSelected) return null;
 
               const [lon, lat] = getFeatureCenter(feat.geometry);
@@ -667,9 +914,32 @@ export default function SulutThematicMap({
                 return null;
               }
 
-              const labelText = isRegionFocused
+              const baseName = isRegionFocused
                 ? datum?.displayName ?? SHORT_LABELS[topoName] ?? topoName
                 : SHORT_LABELS[topoName] ?? topoName;
+
+              const showHargaSub =
+                (mapMode === "harga" || mapMode === "harga-produksi") &&
+                datum?.inTop5Harga &&
+                datum.hargaValue !== null &&
+                datum.hargaValue !== undefined;
+
+              const showProdSub =
+                mapMode === "harga-produksi" &&
+                datum?.inTop5Prod &&
+                datum.value !== null &&
+                datum.value !== undefined;
+
+              let subText: string | null = null;
+              if (showHargaSub && showProdSub) {
+                subText = `${formatCompactPriceLabel(
+                  datum!.hargaValue!
+                )} • ${formatCompactProdLabel(datum!.value!)}`;
+              } else if (showHargaSub) {
+                subText = formatCompactPriceLabel(datum!.hargaValue!);
+              } else if (showProdSub) {
+                subText = formatCompactProdLabel(datum!.value!);
+              }
 
               return (
                 <g
@@ -679,13 +949,11 @@ export default function SulutThematicMap({
                 >
                   <text
                     textAnchor="middle"
-                    dy="0.3em"
+                    dy={subText ? "-0.15em" : "0.3em"}
                     className={`${
                       isRegionFocused
                         ? "text-xs font-extrabold fill-slate-950"
-                        : isSelected
-                        ? "text-[9.5px] font-bold fill-slate-950"
-                        : "text-[9.5px] font-bold fill-slate-800"
+                        : "text-[9.5px] font-bold fill-slate-900"
                     } tracking-tight`}
                     style={{
                       paintOrder: "stroke",
@@ -694,74 +962,163 @@ export default function SulutThematicMap({
                       strokeLinejoin: "round",
                     }}
                   >
-                    {labelText}
+                    {baseName}
                   </text>
+                  {subText && (
+                    <text
+                      textAnchor="middle"
+                      dy="1.05em"
+                      className={`text-[8.5px] font-extrabold ${
+                        showHargaSub && !showProdSub
+                          ? "fill-amber-900"
+                          : showProdSub && !showHargaSub
+                          ? "fill-teal-950"
+                          : "fill-slate-900"
+                      }`}
+                      style={{
+                        paintOrder: "stroke",
+                        stroke: "rgba(255,255,255,0.96)",
+                        strokeWidth: "3px",
+                        strokeLinejoin: "round",
+                      }}
+                    >
+                      {subText}
+                    </text>
+                  )}
                 </g>
               );
             })}
           </svg>
         )}
 
-        {/* Bottom-Left Range Legend Card (Inside Map Canvas) */}
-        <div className="m-3 rounded-xl border border-slate-200/90 bg-white/95 p-3 shadow-md backdrop-blur-sm sm:absolute sm:bottom-3 sm:left-3 sm:z-10 sm:m-0 sm:min-w-[265px]">
-          <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-1.5">
-            <span className="text-[11px] font-bold uppercase tracking-wide text-slate-800">
-              Keterangan Produksi
-            </span>
-            <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600">
-              {unit || "kuintal"}
-            </span>
-          </div>
+        {/* Bottom-Left Range Legend Card: KETERANGAN PRODUKSI */}
+        {showProduksi && (
+          <div className="m-3 rounded-xl border border-slate-200/90 bg-white/95 p-3 shadow-md backdrop-blur-sm sm:absolute sm:bottom-3 sm:left-3 sm:z-10 sm:m-0 sm:min-w-[260px]">
+            <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-1.5">
+              <span className="text-[11px] font-bold uppercase tracking-wide text-teal-900">
+                Keterangan Produksi
+              </span>
+              <span className="rounded bg-teal-50 px-1.5 py-0.5 text-[10px] font-semibold text-teal-800">
+                Total ({unit || "kuintal"})
+              </span>
+            </div>
 
-          {legendTiers.length > 0 ? (
-            <div className="mt-2 space-y-1.5 text-[11px]">
-              {legendTiers.map((tier) => (
-                <div
-                  key={tier.key}
-                  className="flex items-center justify-between gap-3"
-                >
-                  <div className="flex items-center gap-2">
-                    <span
-                      className="h-3.5 w-3.5 shrink-0 rounded border border-slate-300"
-                      style={{ backgroundColor: tier.color }}
-                    />
-                    <span className="font-semibold text-slate-800">
-                      {tier.label}
+            {prodScale.tiers.length > 0 ? (
+              <div className="mt-2 space-y-1.5 text-[11px]">
+                {prodScale.tiers.map((tier) => (
+                  <div
+                    key={tier.key}
+                    className="flex items-center justify-between gap-3"
+                  >
+                    <div className="flex items-center gap-2">
+                      <span
+                        className="h-3.5 w-3.5 shrink-0 rounded border border-slate-300"
+                        style={{ backgroundColor: tier.color }}
+                      />
+                      <span className="font-semibold text-slate-800">
+                        {tier.label}
+                      </span>
+                    </div>
+                    <span className="tabular-nums font-medium text-slate-600">
+                      {tier.rangeText}
                     </span>
                   </div>
-                  <span className="tabular-nums font-medium text-slate-600">
-                    {tier.rangeText}
-                  </span>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <div className="mt-2 flex items-center gap-1.5 text-[11px] text-slate-400">
-              <Info className="h-3.5 w-3.5 shrink-0" />
-              <span>Data kab/kota belum tersedia</span>
-            </div>
-          )}
+                ))}
+              </div>
+            ) : (
+              <div className="mt-2 flex items-center gap-1.5 text-[11px] text-slate-400">
+                <Info className="h-3.5 w-3.5 shrink-0" />
+                <span>Data produksi kab/kota belum tersedia</span>
+              </div>
+            )}
 
-          <div className="mt-2 flex items-center justify-between gap-3 border-t border-slate-100 pt-1.5 text-[10px] text-slate-500">
-            <span className="inline-flex items-center gap-1.5">
-              <span className="h-3 w-3 rounded border border-slate-300 bg-slate-100" />
-              Belum tersedia
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span className="h-3 w-3 rounded border border-sky-400 bg-sky-200" />
-              Danau Tondano
-            </span>
+            <div className="mt-2 flex items-center justify-between gap-3 border-t border-slate-100 pt-1.5 text-[10px] text-slate-500">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-3 w-3 rounded border border-slate-300 bg-slate-100" />
+                {mapMode === "harga-produksi"
+                  ? "Di luar 5 area"
+                  : "Belum tersedia"}
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-3 w-3 rounded border border-sky-400 bg-sky-200" />
+                Danau Tondano
+              </span>
+            </div>
           </div>
-        </div>
+        )}
+
+        {/* Bottom-Right Range Legend Card: KETERANGAN HARGA */}
+        {showHarga && (
+          <div className="m-3 rounded-xl border border-amber-200/90 bg-white/95 p-3 shadow-md backdrop-blur-sm sm:absolute sm:bottom-3 sm:right-3 sm:z-10 sm:m-0 sm:min-w-[260px]">
+            <div className="flex items-center justify-between gap-2 border-b border-amber-100 pb-1.5">
+              <span className="text-[11px] font-bold uppercase tracking-wide text-amber-900">
+                Keterangan Harga
+              </span>
+              <span className="rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
+                Rata-rata (Rp/Kg)
+              </span>
+            </div>
+
+            {hargaScale.tiers.length > 0 ? (
+              <div className="mt-2 space-y-1.5 text-[11px]">
+                {hargaScale.tiers.map((tier) => (
+                  <div
+                    key={tier.key}
+                    className="flex items-center justify-between gap-3"
+                  >
+                    <div className="flex items-center gap-2">
+                      <span
+                        className="h-3.5 w-3.5 shrink-0 rounded border border-amber-300"
+                        style={{ backgroundColor: tier.color }}
+                      />
+                      <span className="font-semibold text-slate-800">
+                        {tier.label}
+                      </span>
+                    </div>
+                    <span className="tabular-nums font-medium text-slate-600">
+                      {tier.rangeText}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="mt-2 flex items-center gap-1.5 text-[11px] text-slate-400">
+                <Info className="h-3.5 w-3.5 shrink-0" />
+                <span>Data harga 5 area belum tersedia</span>
+              </div>
+            )}
+
+            <div className="mt-2 flex items-center justify-between gap-3 border-t border-amber-100 pt-1.5 text-[10px] text-slate-500">
+              {mapMode === "harga-produksi" ? (
+                <span className="inline-flex items-center gap-1.5 font-medium text-slate-600">
+                  <span
+                    className="h-3 w-3 rounded border border-amber-600"
+                    style={{
+                      background:
+                        "linear-gradient(135deg, #14b8a6 50%, #f59e0b 50%)",
+                    }}
+                  />
+                  Masuk 5 Area Harga &amp; Produksi
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-3 w-3 rounded border border-slate-300 bg-slate-100" />
+                  Di luar 5 area harga
+                </span>
+              )}
+              <span>Provinsi + 5 Area</span>
+            </div>
+          </div>
+        )}
 
         {/* Floating Tooltip */}
         {hoveredTopoName && hoveredTopoName.toLowerCase() !== "danau" && (
           <div
-            className="pointer-events-none absolute z-20 min-w-[215px] rounded-xl border border-slate-200 bg-white/95 p-3 shadow-lg backdrop-blur-sm"
+            className="pointer-events-none absolute z-20 min-w-[235px] rounded-xl border border-slate-200 bg-white/95 p-3 shadow-lg backdrop-blur-sm"
             style={{
               left: Math.min(
                 pointerPos.x + 14,
-                Math.max(containerWidth - 235, 16)
+                Math.max(containerWidth - 255, 16)
               ),
               top: Math.max(pointerPos.y - 14, 10),
             }}
@@ -770,47 +1127,95 @@ export default function SulutThematicMap({
               <span className="text-xs font-bold text-slate-900">
                 {hoveredDatum?.displayName ?? hoveredTopoName}
               </span>
-              {hoveredTier && (
-                <span
-                  className={`rounded-md border px-1.5 py-0.5 text-[10px] font-semibold ${TIER_STYLES[hoveredTier].badgeClass}`}
-                >
-                  {TIER_STYLES[hoveredTier].label}
-                </span>
-              )}
-            </div>
-            <div className="mt-1.5 flex items-baseline justify-between gap-3">
-              <span className="text-[11px] text-slate-500">Produksi:</span>
-              <span className="text-xs font-bold tabular-nums text-teal-700">
-                {hoveredDatum?.value !== null &&
-                hoveredDatum?.value !== undefined
-                  ? `${formatNumberID(hoveredDatum.value)} ${unit || "kuintal"}`
-                  : "Belum tersedia"}
-              </span>
-            </div>
-            {hoveredDatum?.sharePct !== null &&
-              hoveredDatum?.sharePct !== undefined && (
-                <div className="mt-0.5 flex items-baseline justify-between gap-3">
-                  <span className="text-[11px] text-slate-500">
-                    Kontribusi Sulut:
+              <div className="flex items-center gap-1">
+                {showProduksi && hoveredProdTier && (
+                  <span
+                    className={`rounded-md border px-1.5 py-0.5 text-[10px] font-semibold ${PROD_TIER_STYLES[hoveredProdTier].badgeClass}`}
+                  >
+                    Prod: {PROD_TIER_STYLES[hoveredProdTier].label}
                   </span>
-                  <span className="text-[11px] font-semibold tabular-nums text-slate-700">
-                    {hoveredDatum.sharePct.toFixed(1).replace(".", ",")}%
+                )}
+                {showHarga && hoveredHargaTier && (
+                  <span
+                    className={`rounded-md border px-1.5 py-0.5 text-[10px] font-semibold ${HARGA_TIER_STYLES[hoveredHargaTier].badgeClass}`}
+                  >
+                    Hrg: {HARGA_TIER_STYLES[hoveredHargaTier].label}
                   </span>
-                </div>
-              )}
-            {hoveredDatum?.rank !== null &&
-              hoveredDatum?.rank !== undefined && (
-                <div className="mt-0.5 flex items-baseline justify-between gap-3">
-                  <span className="text-[11px] text-slate-500">Peringkat:</span>
-                  <span className="text-[11px] font-semibold text-slate-700">
-                    #{hoveredDatum.rank} dari 15 Kab/Kota
-                  </span>
-                </div>
-              )}
-            {hoveredDatum && !hoveredDatum.isPrimaryList && (
-              <div className="mt-1.5 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-600">
-                Wilayah tambahan dari Lampiran Cabai Rawit
+                )}
               </div>
+            </div>
+
+            {showProduksi && (
+              <>
+                <div className="mt-1.5 flex items-baseline justify-between gap-3">
+                  <span className="text-[11px] text-slate-500">
+                    Total Produksi:
+                  </span>
+                  <span className="text-xs font-bold tabular-nums text-teal-700">
+                    {hoveredDatum?.value !== null &&
+                    hoveredDatum?.value !== undefined
+                      ? `${formatNumberID(hoveredDatum.value)} ${
+                          unit || "kuintal"
+                        }`
+                      : "Belum tersedia"}
+                  </span>
+                </div>
+                {hoveredDatum?.sharePct !== null &&
+                  hoveredDatum?.sharePct !== undefined && (
+                    <div className="mt-0.5 flex items-baseline justify-between gap-3">
+                      <span className="text-[11px] text-slate-500">
+                        Kontribusi Sulut:
+                      </span>
+                      <span className="text-[11px] font-semibold tabular-nums text-slate-700">
+                        {hoveredDatum.sharePct.toFixed(1).replace(".", ",")}%
+                      </span>
+                    </div>
+                  )}
+                {hoveredDatum?.rank !== null &&
+                  hoveredDatum?.rank !== undefined && (
+                    <div className="mt-0.5 flex items-baseline justify-between gap-3">
+                      <span className="text-[11px] text-slate-500">
+                        Peringkat Produksi:
+                      </span>
+                      <span className="text-[11px] font-semibold text-slate-700">
+                        #{hoveredDatum.rank} dari 15 Kab/Kota
+                      </span>
+                    </div>
+                  )}
+              </>
+            )}
+
+            {showHarga && (
+              <>
+                <div
+                  className={`${
+                    showProduksi
+                      ? "mt-1.5 border-t border-slate-100 pt-1.5"
+                      : "mt-1.5"
+                  } flex items-baseline justify-between gap-3`}
+                >
+                  <span className="text-[11px] text-slate-500">
+                    Rata-rata Harga:
+                  </span>
+                  <span className="text-xs font-bold tabular-nums text-amber-700">
+                    {hoveredDatum?.hargaValue !== null &&
+                    hoveredDatum?.hargaValue !== undefined
+                      ? formatRupiah(hoveredDatum.hargaValue)
+                      : "Di luar 5 area / kosong"}
+                  </span>
+                </div>
+                {hoveredDatum?.hargaRank !== null &&
+                  hoveredDatum?.hargaRank !== undefined && (
+                    <div className="mt-0.5 flex items-baseline justify-between gap-3">
+                      <span className="text-[11px] text-slate-500">
+                        Peringkat Harga:
+                      </span>
+                      <span className="text-[11px] font-semibold text-slate-700">
+                        #{hoveredDatum.hargaRank} dari 5 Area Harga
+                      </span>
+                    </div>
+                  )}
+              </>
             )}
           </div>
         )}
@@ -819,10 +1224,8 @@ export default function SulutThematicMap({
       {/* Summary Footer */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 px-4 py-2.5 text-[11px] text-slate-500">
         <span>
-          Klasifikasi kuantil 3 kelas berdasarkan sebaran produksi kabupaten/kota
-          terisi (
-          {regionsData.filter((r) => r.value !== null && r.value > 0).length}
-          /15 wilayah)
+          Klasifikasi kuantil 3 kelas ({activeAreaCountText}) • Produksi: nilai
+          total, Harga: nilai rata-rata
         </span>
         <span className="font-medium text-slate-600">
           Sumber: BPS / Sipedas Provinsi Sulawesi Utara

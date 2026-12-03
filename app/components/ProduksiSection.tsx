@@ -31,12 +31,17 @@ import {
 import {
   formatNumberID,
   formatPercent,
+  formatRupiah,
   getAverage,
   getBlockCompleteness,
   getSum,
   parseLocalizedNumber,
 } from "../lib/pkh-utils";
-import SulutThematicMap, { MapRegionDatum } from "./SulutThematicMap";
+import SulutThematicMap, {
+  MapDisplayMode,
+  MapRegionDatum,
+  ProvinceMapDatum,
+} from "./SulutThematicMap";
 
 interface ProduksiSectionProps {
   dataset: PkhDataset;
@@ -140,6 +145,7 @@ export default function ProduksiSection({
   const [mapPeriod, setMapPeriod] = useState<
     "total2026" | "total2025" | MonthKey
   >("total2026");
+  const [mapMode, setMapMode] = useState<MapDisplayMode>("produksi");
   const [tableView, setTableView] = useState<
     "region" | "matrix" | "cabai-compare"
   >("region");
@@ -148,6 +154,16 @@ export default function ProduksiSection({
     setSelectedRegionId(regionId);
     setFocusVersion((v) => v + 1);
   };
+
+  const isBerasProdOnlyMode =
+    mapCommodityId === "beras" && mapMode !== "harga";
+
+  const effectiveMapPeriod: "total2026" | "total2025" | MonthKey =
+    isBerasProdOnlyMode &&
+    mapPeriod !== "total2026" &&
+    mapPeriod !== "total2025"
+      ? "total2026"
+      : mapPeriod;
 
   const sortedKabkot = useMemo(() => {
     return [...dataset.produksi.kabkot].sort(
@@ -171,64 +187,103 @@ export default function ProduksiSection({
     ) ?? dataset.produksi.provinsi.rows[0];
 
   const periodLabel = useMemo(() => {
-    if (mapPeriod === "total2026") return "Total 2026 (Jan–Nov)";
-    if (mapPeriod === "total2025") return "Total Tahun 2025 (Cabai Rawit)";
-    return `${MONTH_LABELS[mapPeriod]} 2026`;
-  }, [mapPeriod]);
+    if (effectiveMapPeriod === "total2026") return "Total 2026 (Jan–Nov)";
+    if (effectiveMapPeriod === "total2025")
+      return "Total Tahun 2025 (Cabai Rawit)";
+    return `${MONTH_LABELS[effectiveMapPeriod]} 2026`;
+  }, [effectiveMapPeriod]);
 
-  // Compute map data across all 15 Kab/Kota
+  // Hitung data Produksi (Total) & Harga (Rata-rata 5 Area) untuk seluruh 15 Kab/Kota
   const mapRegionsData: MapRegionDatum[] = useMemo(() => {
+    const hargaByRegionId = new Map<string, number>();
+
+    dataset.harga.kabkot.forEach((hReg) => {
+      const hRow = hReg.rows.find((r) => r.commodityId === mapCommodityId);
+      if (!hRow) return;
+      const hVal =
+        effectiveMapPeriod === "total2026" || effectiveMapPeriod === "total2025"
+          ? getAverage(hRow.values)
+          : hRow.values[effectiveMapPeriod];
+      if (hVal !== null && hVal > 0) {
+        hargaByRegionId.set(hReg.regionId, hVal);
+      }
+    });
+
+    // Ambil 5 area Kab/Kota dengan data Harga
+    const top5HargaList = Array.from(hargaByRegionId.entries())
+      .map(([regionId, val]) => ({ regionId, val }))
+      .sort((a, b) => b.val - a.val)
+      .slice(0, 5);
+
+    const top5HargaMap = new Map<string, { val: number; rank: number }>();
+    top5HargaList.forEach((item, idx) => {
+      top5HargaMap.set(item.regionId, { val: item.val, rank: idx + 1 });
+    });
+
     const rawItems = sortedKabkot.map((reg) => {
-      let val: number | null = null;
-      if (mapCommodityId === "cabai-rawit" && mapPeriod === "total2025") {
+      let prodVal: number | null = null;
+      if (
+        mapCommodityId === "cabai-rawit" &&
+        effectiveMapPeriod === "total2025"
+      ) {
         const comp = dataset.produksi.cabaiRawitComparison.find(
           (c) => c.regionId === reg.regionId
         );
-        val = comp && comp.total2025 > 0 ? comp.total2025 : null;
+        prodVal = comp && comp.total2025 > 0 ? comp.total2025 : null;
       } else {
         const row = reg.rows.find((r) => r.commodityId === mapCommodityId);
         if (row) {
-          val =
-            mapPeriod === "total2026"
+          prodVal =
+            effectiveMapPeriod === "total2026"
               ? getSum(row.values)
-              : mapPeriod === "total2025"
+              : effectiveMapPeriod === "total2025"
               ? null
-              : row.values[mapPeriod];
+              : row.values[effectiveMapPeriod];
         }
       }
+
+      const hargaEntry = top5HargaMap.get(reg.regionId);
 
       return {
         topoName: reg.topoName ?? reg.regionName,
         regionId: reg.regionId,
         displayName: reg.displayName,
-        value: val,
+        value: prodVal,
         isPrimaryList: Boolean(reg.isPrimaryList),
+        hargaValue: hargaEntry ? hargaEntry.val : null,
+        hargaRank: hargaEntry ? hargaEntry.rank : null,
+        inTop5Harga: Boolean(hargaEntry),
       };
     });
 
-    const totalSum = rawItems.reduce(
+    const totalProdSum = rawItems.reduce(
       (acc, item) => acc + (item.value ?? 0),
       0
     );
 
-    const sortedWithVal = [...rawItems]
+    const sortedProdWithVal = [...rawItems]
       .filter((x) => x.value !== null && x.value > 0)
       .sort((a, b) => (b.value ?? 0) - (a.value ?? 0));
 
+    const top5ProdIds = new Set(
+      sortedProdWithVal.slice(0, 5).map((x) => x.regionId)
+    );
+
     return rawItems.map((item) => {
-      const rankIdx = sortedWithVal.findIndex(
+      const rankIdx = sortedProdWithVal.findIndex(
         (x) => x.regionId === item.regionId
       );
       return {
         ...item,
         sharePct:
-          item.value !== null && totalSum > 0
-            ? (item.value / totalSum) * 100
+          item.value !== null && totalProdSum > 0
+            ? (item.value / totalProdSum) * 100
             : null,
         rank: rankIdx >= 0 ? rankIdx + 1 : null,
+        inTop5Prod: top5ProdIds.has(item.regionId),
       };
     });
-  }, [dataset, sortedKabkot, mapCommodityId, mapPeriod]);
+  }, [dataset, sortedKabkot, mapCommodityId, effectiveMapPeriod]);
 
   const rankedRegions = useMemo(() => {
     return [...mapRegionsData]
@@ -236,8 +291,24 @@ export default function ProduksiSection({
       .sort((a, b) => (b.value ?? 0) - (a.value ?? 0));
   }, [mapRegionsData]);
 
+  const rankedHargaRegions = useMemo(() => {
+    return [...mapRegionsData]
+      .filter((r) => r.inTop5Harga && r.hargaValue !== null)
+      .sort((a, b) => (b.hargaValue ?? 0) - (a.hargaValue ?? 0));
+  }, [mapRegionsData]);
+
+  // Data Produksi untuk daftar Kab/Kota yang sama dengan Area Harga
+  const produksiForHargaAreas = useMemo(() => {
+    return [...rankedHargaRegions].sort(
+      (a, b) => (b.value ?? -1) - (a.value ?? -1)
+    );
+  }, [rankedHargaRegions]);
+
   const provTotalForSelected = useMemo(() => {
-    if (mapCommodityId === "cabai-rawit" && mapPeriod === "total2025") {
+    if (
+      mapCommodityId === "cabai-rawit" &&
+      effectiveMapPeriod === "total2025"
+    ) {
       const sum2025 = dataset.produksi.cabaiRawitComparison.reduce(
         (acc, c) => acc + c.total2025,
         0
@@ -248,10 +319,39 @@ export default function ProduksiSection({
       (r) => r.commodityId === mapCommodityId
     );
     if (!provRow) return null;
-    if (mapPeriod === "total2026") return getSum(provRow.values);
-    if (mapPeriod === "total2025") return null;
-    return provRow.values[mapPeriod];
-  }, [dataset, mapCommodityId, mapPeriod]);
+    if (effectiveMapPeriod === "total2026") return getSum(provRow.values);
+    if (effectiveMapPeriod === "total2025") return null;
+    return provRow.values[effectiveMapPeriod];
+  }, [dataset, mapCommodityId, effectiveMapPeriod]);
+
+  const provAvgHargaForSelected = useMemo(() => {
+    const provHargaRow = dataset.harga.provinsi.rows.find(
+      (r) => r.commodityId === mapCommodityId
+    );
+    if (!provHargaRow) return null;
+    if (
+      effectiveMapPeriod === "total2026" ||
+      effectiveMapPeriod === "total2025"
+    ) {
+      return getAverage(provHargaRow.values);
+    }
+    return provHargaRow.values[effectiveMapPeriod];
+  }, [dataset, mapCommodityId, effectiveMapPeriod]);
+
+  const provinceMapDatum: ProvinceMapDatum = useMemo(
+    () => ({
+      regionId: dataset.produksi.provinsi.regionId,
+      displayName: dataset.produksi.provinsi.displayName,
+      value: provTotalForSelected,
+      hargaValue: provAvgHargaForSelected,
+    }),
+    [
+      dataset.produksi.provinsi.regionId,
+      dataset.produksi.provinsi.displayName,
+      provTotalForSelected,
+      provAvgHargaForSelected,
+    ]
+  );
 
   const sortedCabaiComparison = useMemo(() => {
     return [...dataset.produksi.cabaiRawitComparison].sort(
@@ -272,6 +372,7 @@ export default function ProduksiSection({
   }, [sortedCabaiComparison]);
 
   const activeCompleteness = getBlockCompleteness(activeRegion);
+  const provRegionId = dataset.produksi.provinsi.regionId;
 
   return (
     <div className="space-y-6">
@@ -305,11 +406,9 @@ export default function ProduksiSection({
               </span>
               <button
                 type="button"
-                onClick={() =>
-                  handleSelectRegion(dataset.produksi.provinsi.regionId)
-                }
+                onClick={() => handleSelectRegion(provRegionId)}
                 className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold transition-all ${
-                  selectedRegionId === dataset.produksi.provinsi.regionId
+                  selectedRegionId === provRegionId
                     ? "bg-teal-700 text-white shadow-sm ring-2 ring-teal-600/20"
                     : "border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
                 }`}
@@ -327,7 +426,8 @@ export default function ProduksiSection({
                 Level 2 — 15 Kabupaten / Kota :
               </span>
               <span className="text-[11px] text-slate-400">
-                Menampilkan data riil sesuai sheet Produksi pada sumber data aktif
+                Menampilkan data riil sesuai sheet Produksi pada sumber data
+                aktif
               </span>
             </div>
             <div className="flex flex-wrap gap-1.5">
@@ -356,7 +456,7 @@ export default function ProduksiSection({
         </div>
       </div>
 
-      {/* Thematic Map (Full-Width Landscape) + Ranking Panel (Full-Width Landscape) */}
+      {/* Thematic Map (Full-Width Landscape) + Ranking Panel */}
       <div className="space-y-4">
         {/* Map Filter Controls */}
         <div className="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:flex-row sm:items-center sm:justify-between">
@@ -375,6 +475,9 @@ export default function ProduksiSection({
                   const nextId = e.target.value;
                   setMapCommodityId(nextId);
                   if (nextId !== "cabai-rawit" && mapPeriod === "total2025") {
+                    setMapPeriod("total2026");
+                  }
+                  if (nextId === "beras" && mapMode !== "harga") {
                     setMapPeriod("total2026");
                   }
                 }}
@@ -397,7 +500,7 @@ export default function ProduksiSection({
               </label>
               <select
                 id="prod-map-period"
-                value={mapPeriod}
+                value={effectiveMapPeriod}
                 onChange={(e) =>
                   setMapPeriod(
                     e.target.value as "total2026" | "total2025" | MonthKey
@@ -405,33 +508,57 @@ export default function ProduksiSection({
                 }
                 className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-800 focus:border-teal-600 focus:bg-white focus:outline-none"
               >
-                <option value="total2026">Total 2026 (Jan–Nov)</option>
+                <option value="total2026">
+                  {isBerasProdOnlyMode
+                    ? "Total 2026 (Hanya Total Tahunan)"
+                    : "Total / Rata-rata 2026 (Jan–Nov)"}
+                </option>
                 {mapCommodityId === "cabai-rawit" && (
                   <option value="total2025">Total 2025 (Pembanding)</option>
                 )}
                 {MONTH_KEYS.map((mk) => (
-                  <option key={mk} value={mk}>
+                  <option
+                    key={mk}
+                    value={mk}
+                    disabled={isBerasProdOnlyMode}
+                  >
                     {MONTH_LABELS[mk]} 2026
+                    {isBerasProdOnlyMode ? " (Hanya Total)" : ""}
                   </option>
                 ))}
               </select>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 text-xs">
-            <span className="text-slate-500">Total Provinsi Sulawesi Utara:</span>
-            <span className="rounded-lg bg-teal-50 px-2.5 py-1 font-bold tabular-nums text-teal-800">
-              {provTotalForSelected !== null
-                ? `${formatNumberID(provTotalForSelected)} ${
-                    activeCommodityDef.unit || "kuintal"
-                  }`
-                : "Belum tersedia"}
-            </span>
+          <div className="flex flex-wrap items-center gap-3 text-xs">
+            {(mapMode === "produksi" || mapMode === "harga-produksi") && (
+              <div className="flex items-center gap-1.5">
+                <span className="text-slate-500">Total Produksi Sulut:</span>
+                <span className="rounded-lg bg-teal-50 px-2.5 py-1 font-bold tabular-nums text-teal-800">
+                  {provTotalForSelected !== null
+                    ? `${formatNumberID(provTotalForSelected)} ${
+                        activeCommodityDef.unit || "kuintal"
+                      }`
+                    : "Belum tersedia"}
+                </span>
+              </div>
+            )}
+
+            {(mapMode === "harga" || mapMode === "harga-produksi") && (
+              <div className="flex items-center gap-1.5">
+                <span className="text-slate-500">Rata-rata Harga Sulut:</span>
+                <span className="rounded-lg bg-amber-50 px-2.5 py-1 font-bold tabular-nums text-amber-800">
+                  {provAvgHargaForSelected !== null
+                    ? formatRupiah(provAvgHargaForSelected)
+                    : "Belum tersedia"}
+                </span>
+              </div>
+            )}
           </div>
         </div>
 
         {/* Notice if selected commodity lacks Kab/Kota breakdown */}
-        {rankedRegions.length === 0 && (
+        {mapMode !== "harga" && rankedRegions.length === 0 && (
           <div className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50/80 px-4 py-3 text-xs text-amber-900">
             <Info className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
             <div>
@@ -452,110 +579,451 @@ export default function ProduksiSection({
         {/* Map: Full-Width Landscape */}
         <div className="w-full">
           <SulutThematicMap
+            provinceDatum={provinceMapDatum}
             regionsData={mapRegionsData}
             selectedRegionId={selectedRegionId}
             focusVersion={focusVersion}
             onSelectRegion={handleSelectRegion}
-            onResetToProvince={() =>
-              handleSelectRegion(dataset.produksi.provinsi.regionId)
-            }
+            onResetToProvince={() => handleSelectRegion(provRegionId)}
             commodityName={activeCommodityDef.commodityName}
             periodLabel={periodLabel}
             unit={activeCommodityDef.unit || "kuintal"}
+            mapMode={mapMode}
+            onChangeMapMode={(nextMode) => {
+              setMapMode(nextMode);
+              if (mapCommodityId === "beras" && nextMode !== "harga") {
+                setMapPeriod("total2026");
+              }
+            }}
           />
         </div>
 
-        {/* Regional Ranking: Full-Width Landscape Grid */}
-        <div className="w-full rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
-            <div className="flex items-center gap-2">
-              <Trophy className="h-4 w-4 text-amber-500" />
-              <h3 className="text-sm font-bold text-slate-900">
-                Peringkat Produksi Kab/Kota — {activeCommodityDef.commodityName}
-              </h3>
-              <span className="hidden text-xs text-slate-400 sm:inline">
-                ({periodLabel})
+        {/* Regional Ranking / Summary Panel */}
+        {mapMode === "harga" ? (
+          <div className="w-full rounded-2xl border border-amber-200/80 bg-white p-4 shadow-sm sm:p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-2">
+                <Trophy className="h-4 w-4 text-amber-500" />
+                <h3 className="text-sm font-bold text-slate-900">
+                  Provinsi &amp; 5 Area Pemantauan Harga (Rata-rata) —{" "}
+                  {activeCommodityDef.commodityName}
+                </h3>
+                <span className="hidden text-xs text-slate-400 sm:inline">
+                  ({periodLabel})
+                </span>
+              </div>
+              <span className="rounded-full bg-amber-50 px-2.5 py-0.5 text-[11px] font-semibold text-amber-800">
+                Provinsi + {rankedHargaRegions.length}/5 area harga
               </span>
             </div>
-            <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-semibold text-slate-600">
-              {rankedRegions.length}/15 terisi
-            </span>
+
+            {rankedHargaRegions.length === 0 &&
+            provAvgHargaForSelected === null ? (
+              <div className="flex flex-col items-center justify-center p-6 text-center">
+                <AlertCircle className="h-8 w-8 text-slate-300" />
+                <p className="mt-2 text-xs font-semibold text-slate-600">
+                  Belum ada data harga untuk {activeCommodityDef.commodityName}
+                </p>
+              </div>
+            ) : (
+              <div className="mt-3.5 grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
+                {/* Kartu Area Provinsi Sulawesi Utara */}
+                <button
+                  type="button"
+                  onClick={() => handleSelectRegion(provRegionId)}
+                  className={`flex flex-col justify-between rounded-xl border p-2.5 text-left transition ${
+                    selectedRegionId === provRegionId
+                      ? "border-amber-600 bg-amber-50/90 ring-1 ring-amber-600/30"
+                      : "border-amber-200/80 bg-amber-50/40 hover:border-amber-400"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1.5">
+                    <div className="flex items-center gap-1.5 truncate">
+                      <Building2 className="h-3.5 w-3.5 shrink-0 text-amber-700" />
+                      <span className="truncate text-xs font-bold text-slate-900">
+                        Provinsi Sulawesi Utara
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="mt-2 flex items-baseline justify-between gap-2">
+                    <span className="text-xs font-bold tabular-nums text-amber-800">
+                      {provAvgHargaForSelected !== null
+                        ? formatRupiah(provAvgHargaForSelected)
+                        : "—"}
+                    </span>
+                    <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[9.5px] font-semibold text-amber-900">
+                      Provinsi
+                    </span>
+                  </div>
+
+                  <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-amber-200/70">
+                    <div
+                      className="h-full rounded-full bg-amber-600"
+                      style={{
+                        width: provAvgHargaForSelected !== null ? "100%" : "0%",
+                      }}
+                    />
+                  </div>
+                </button>
+
+                {/* 5 Area Kab/Kota Harga */}
+                {rankedHargaRegions.map((item) => {
+                  const maxH = rankedHargaRegions[0]?.hargaValue || 1;
+                  const barPct =
+                    item.hargaValue && maxH > 0
+                      ? (item.hargaValue / maxH) * 100
+                      : 0;
+                  const isSel = item.regionId === selectedRegionId;
+
+                  return (
+                    <button
+                      key={item.regionId}
+                      type="button"
+                      onClick={() => handleSelectRegion(item.regionId)}
+                      className={`flex flex-col justify-between rounded-xl border p-2.5 text-left transition ${
+                        isSel
+                          ? "border-amber-600 bg-amber-50/70 ring-1 ring-amber-600/20"
+                          : "border-slate-100 bg-slate-50/60 hover:border-amber-200 hover:bg-slate-50"
+                      }`}
+                    >
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[10px] font-bold ${
+                            item.hargaRank === 1
+                              ? "bg-amber-200 text-amber-900"
+                              : "bg-slate-200 text-slate-700"
+                          }`}
+                        >
+                          {item.hargaRank}
+                        </span>
+                        <span className="truncate text-xs font-semibold text-slate-800">
+                          {item.displayName}
+                        </span>
+                      </div>
+
+                      <div className="mt-2 flex items-baseline justify-between gap-2">
+                        <span className="text-xs font-bold tabular-nums text-amber-800">
+                          {formatRupiah(item.hargaValue)}
+                        </span>
+                        <span className="text-[10px] font-medium text-slate-500">
+                          Rata-rata
+                        </span>
+                      </div>
+
+                      <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-200">
+                        <div
+                          className="h-full rounded-full bg-amber-500"
+                          style={{ width: `${Math.max(barPct, 4)}%` }}
+                        />
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
+        ) : mapMode === "harga-produksi" ? (
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            {/* Provinsi + Area Kab/Kota yang sama dengan Area Harga (Total Produksi) */}
+            <div className="rounded-2xl border border-teal-200/80 bg-white p-4 shadow-sm sm:p-5">
+              <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                <div className="flex items-center gap-2">
+                  <Trophy className="h-4 w-4 text-teal-600" />
+                  <h3 className="text-sm font-bold text-slate-900">
+                    Area Produksi — Provinsi &amp; 5 Pemantauan (Total)
+                  </h3>
+                </div>
+                <span className="rounded-full bg-teal-50 px-2.5 py-0.5 text-[11px] font-semibold text-teal-800">
+                  Provinsi + {produksiForHargaAreas.length}/5 area
+                </span>
+              </div>
 
-          {rankedRegions.length === 0 ? (
-            <div className="flex flex-col items-center justify-center p-6 text-center">
-              <AlertCircle className="h-8 w-8 text-slate-300" />
-              <p className="mt-2 text-xs font-semibold text-slate-600">
-                Belum ada data kabupaten/kota untuk{" "}
-                {activeCommodityDef.commodityName}
-              </p>
-              <p className="mt-1 max-w-md text-[11px] text-slate-400">
-                Sel kabupaten/kota pada tab <span className="font-semibold">Produksi</span> di Google Sheets masih kosong. Setelah diisi, klik{" "}
-                <span className="font-semibold">Sync Google Sheets</span> untuk memperbarui peta dan peringkat.
-              </p>
-            </div>
-          ) : (
-            <div className="mt-3.5 grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
-              {rankedRegions.map((item) => {
-                const maxVal = rankedRegions[0]?.value || 1;
-                const barPct =
-                  item.value && maxVal > 0 ? (item.value / maxVal) * 100 : 0;
-                const isSel = item.regionId === selectedRegionId;
+              <div className="mt-3 space-y-2">
+                {/* Provinsi Sulawesi Utara */}
+                <button
+                  type="button"
+                  onClick={() => handleSelectRegion(provRegionId)}
+                  className={`flex w-full items-center justify-between rounded-xl border px-3 py-2 text-left text-xs transition ${
+                    selectedRegionId === provRegionId
+                      ? "border-teal-600 bg-teal-50/90 ring-1 ring-teal-600/20"
+                      : "border-teal-200/80 bg-teal-50/40 hover:border-teal-400"
+                  }`}
+                >
+                  <div className="flex items-center gap-2 truncate">
+                    <Building2 className="h-4 w-4 shrink-0 text-teal-700" />
+                    <span className="truncate font-bold text-slate-900">
+                      Provinsi Sulawesi Utara
+                    </span>
+                    <span className="rounded bg-teal-100 px-1.5 py-0.5 text-[9.5px] font-semibold text-teal-900">
+                      Provinsi
+                    </span>
+                  </div>
+                  <span className="ml-2 shrink-0 font-bold tabular-nums text-teal-900">
+                    {provTotalForSelected !== null
+                      ? `${formatNumberID(provTotalForSelected)} ${
+                          activeCommodityDef.unit || "kuintal"
+                        }`
+                      : "Belum tersedia"}
+                  </span>
+                </button>
 
-                return (
-                  <button
-                    key={item.regionId}
-                    type="button"
-                    onClick={() => handleSelectRegion(item.regionId)}
-                    title={`${item.displayName} — ${formatNumberID(item.value)} ${
-                      activeCommodityDef.unit || "kuintal"
-                    }`}
-                    className={`flex flex-col justify-between rounded-xl border p-2.5 text-left transition ${
-                      isSel
-                        ? "border-teal-600 bg-teal-50/70 ring-1 ring-teal-600/20"
-                        : "border-slate-100 bg-slate-50/60 hover:border-teal-200 hover:bg-slate-50"
-                    }`}
-                  >
-                    <div className="flex items-center gap-2">
-                      <span
-                        className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[10px] font-bold ${
-                          item.rank === 1
-                            ? "bg-amber-100 text-amber-800"
-                            : item.rank && item.rank <= 3
-                            ? "bg-teal-100 text-teal-800"
-                            : "bg-slate-200 text-slate-700"
+                {produksiForHargaAreas.length === 0 ? (
+                  <p className="py-4 text-center text-xs text-slate-400">
+                    Belum ada area pemantauan harga/produksi kabupaten/kota
+                  </p>
+                ) : (
+                  produksiForHargaAreas.map((item, idx) => {
+                    const isSel = item.regionId === selectedRegionId;
+                    const hasProd = item.value !== null;
+                    return (
+                      <button
+                        key={item.regionId}
+                        type="button"
+                        onClick={() => handleSelectRegion(item.regionId)}
+                        className={`flex w-full items-center justify-between rounded-xl border px-3 py-2 text-left text-xs transition ${
+                          isSel
+                            ? "border-teal-600 bg-teal-50/70"
+                            : "border-slate-100 bg-slate-50/60 hover:border-teal-200"
                         }`}
                       >
-                        {item.rank}
-                      </span>
-                      <span className="truncate text-xs font-semibold text-slate-800">
-                        {item.displayName}
-                      </span>
-                    </div>
-
-                    <div className="mt-2 flex items-baseline justify-between gap-2">
-                      <span className="text-xs font-bold tabular-nums text-teal-800">
-                        {formatNumberID(item.value)}
-                      </span>
-                      <span className="text-[10px] font-medium tabular-nums text-slate-500">
-                        {item.sharePct !== null
-                          ? `${item.sharePct.toFixed(1).replace(".", ",")}%`
-                          : "—"}
-                      </span>
-                    </div>
-
-                    <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-200">
-                      <div
-                        className="h-full rounded-full bg-teal-600"
-                        style={{ width: `${Math.max(barPct, 2)}%` }}
-                      />
-                    </div>
-                  </button>
-                );
-              })}
+                        <div className="flex items-center gap-2 truncate">
+                          <span
+                            className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[10px] font-bold ${
+                              hasProd
+                                ? "bg-teal-100 text-teal-800"
+                                : "bg-slate-200 text-slate-500"
+                            }`}
+                          >
+                            {hasProd ? idx + 1 : "—"}
+                          </span>
+                          <span className="truncate font-semibold text-slate-800">
+                            {item.displayName}
+                          </span>
+                        </div>
+                        <span
+                          className={`ml-2 shrink-0 tabular-nums ${
+                            hasProd
+                              ? "font-bold text-teal-800"
+                              : "font-medium text-slate-400"
+                          }`}
+                        >
+                          {hasProd
+                            ? `${formatNumberID(item.value)} ${
+                                activeCommodityDef.unit || "kuintal"
+                              }`
+                            : "Belum tersedia"}
+                        </span>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
             </div>
-          )}
-        </div>
+
+            {/* Provinsi + 5 Area Harga (Rata-rata) */}
+            <div className="rounded-2xl border border-amber-200/80 bg-white p-4 shadow-sm sm:p-5">
+              <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                <div className="flex items-center gap-2">
+                  <Trophy className="h-4 w-4 text-amber-500" />
+                  <h3 className="text-sm font-bold text-slate-900">
+                    Area Harga — Provinsi &amp; 5 Pemantauan (Rata-rata)
+                  </h3>
+                </div>
+                <span className="rounded-full bg-amber-50 px-2.5 py-0.5 text-[11px] font-semibold text-amber-800">
+                  Provinsi + {rankedHargaRegions.length}/5 area
+                </span>
+              </div>
+
+              <div className="mt-3 space-y-2">
+                {/* Provinsi Sulawesi Utara */}
+                <button
+                  type="button"
+                  onClick={() => handleSelectRegion(provRegionId)}
+                  className={`flex w-full items-center justify-between rounded-xl border px-3 py-2 text-left text-xs transition ${
+                    selectedRegionId === provRegionId
+                      ? "border-amber-600 bg-amber-50/90 ring-1 ring-amber-600/20"
+                      : "border-amber-200/80 bg-amber-50/40 hover:border-amber-400"
+                  }`}
+                >
+                  <div className="flex items-center gap-2 truncate">
+                    <Building2 className="h-4 w-4 shrink-0 text-amber-700" />
+                    <span className="truncate font-bold text-slate-900">
+                      Provinsi Sulawesi Utara
+                    </span>
+                    <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[9.5px] font-semibold text-amber-900">
+                      Provinsi
+                    </span>
+                  </div>
+                  <span className="ml-2 shrink-0 font-bold tabular-nums text-amber-900">
+                    {provAvgHargaForSelected !== null
+                      ? formatRupiah(provAvgHargaForSelected)
+                      : "Belum tersedia"}
+                  </span>
+                </button>
+
+                {rankedHargaRegions.length === 0 ? (
+                  <p className="py-4 text-center text-xs text-slate-400">
+                    Belum ada data harga kabupaten/kota
+                  </p>
+                ) : (
+                  rankedHargaRegions.map((item) => {
+                    const isSel = item.regionId === selectedRegionId;
+                    return (
+                      <button
+                        key={item.regionId}
+                        type="button"
+                        onClick={() => handleSelectRegion(item.regionId)}
+                        className={`flex w-full items-center justify-between rounded-xl border px-3 py-2 text-left text-xs transition ${
+                          isSel
+                            ? "border-amber-600 bg-amber-50/70"
+                            : "border-slate-100 bg-slate-50/60 hover:border-amber-200"
+                        }`}
+                      >
+                        <div className="flex items-center gap-2 truncate">
+                          <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-amber-100 text-[10px] font-bold text-amber-800">
+                            {item.hargaRank}
+                          </span>
+                          <span className="truncate font-semibold text-slate-800">
+                            {item.displayName}
+                          </span>
+                        </div>
+                        <span className="ml-2 shrink-0 font-bold tabular-nums text-amber-800">
+                          {formatRupiah(item.hargaValue)}
+                        </span>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div className="w-full rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-2">
+                <Trophy className="h-4 w-4 text-amber-500" />
+                <h3 className="text-sm font-bold text-slate-900">
+                  Peringkat Produksi Provinsi &amp; Kab/Kota —{" "}
+                  {activeCommodityDef.commodityName}
+                </h3>
+                <span className="hidden text-xs text-slate-400 sm:inline">
+                  ({periodLabel})
+                </span>
+              </div>
+              <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-semibold text-slate-600">
+                Provinsi + {rankedRegions.length}/15 Kab/Kota terisi
+              </span>
+            </div>
+
+            {rankedRegions.length === 0 && provTotalForSelected === null ? (
+              <div className="flex flex-col items-center justify-center p-6 text-center">
+                <AlertCircle className="h-8 w-8 text-slate-300" />
+                <p className="mt-2 text-xs font-semibold text-slate-600">
+                  Belum ada data produksi untuk{" "}
+                  {activeCommodityDef.commodityName}
+                </p>
+              </div>
+            ) : (
+              <div className="mt-3.5 grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
+                {/* Kartu Provinsi Sulawesi Utara */}
+                <button
+                  type="button"
+                  onClick={() => handleSelectRegion(provRegionId)}
+                  className={`flex flex-col justify-between rounded-xl border p-2.5 text-left transition ${
+                    selectedRegionId === provRegionId
+                      ? "border-teal-600 bg-teal-50/90 ring-1 ring-teal-600/30"
+                      : "border-teal-200/80 bg-teal-50/40 hover:border-teal-400"
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5">
+                    <Building2 className="h-3.5 w-3.5 shrink-0 text-teal-700" />
+                    <span className="truncate text-xs font-bold text-slate-900">
+                      Provinsi Sulawesi Utara
+                    </span>
+                  </div>
+
+                  <div className="mt-2 flex items-baseline justify-between gap-2">
+                    <span className="text-xs font-bold tabular-nums text-teal-900">
+                      {provTotalForSelected !== null
+                        ? formatNumberID(provTotalForSelected)
+                        : "—"}
+                    </span>
+                    <span className="rounded bg-teal-100 px-1.5 py-0.5 text-[9.5px] font-semibold text-teal-900">
+                      Provinsi
+                    </span>
+                  </div>
+
+                  <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-teal-200/70">
+                    <div
+                      className="h-full rounded-full bg-teal-700"
+                      style={{
+                        width: provTotalForSelected !== null ? "100%" : "0%",
+                      }}
+                    />
+                  </div>
+                </button>
+
+                {/* Kartu Peringkat Kab/Kota */}
+                {rankedRegions.map((item) => {
+                  const barPct = item.sharePct ?? 0;
+                  const isSel = item.regionId === selectedRegionId;
+
+                  return (
+                    <button
+                      key={item.regionId}
+                      type="button"
+                      onClick={() => handleSelectRegion(item.regionId)}
+                      title={`${item.displayName} — ${formatNumberID(
+                        item.value
+                      )} ${activeCommodityDef.unit || "kuintal"}`}
+                      className={`flex flex-col justify-between rounded-xl border p-2.5 text-left transition ${
+                        isSel
+                          ? "border-teal-600 bg-teal-50/70 ring-1 ring-teal-600/20"
+                          : "border-slate-100 bg-slate-50/60 hover:border-teal-200 hover:bg-slate-50"
+                      }`}
+                    >
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[10px] font-bold ${
+                            item.rank === 1
+                              ? "bg-amber-100 text-amber-800"
+                              : item.rank && item.rank <= 3
+                              ? "bg-teal-100 text-teal-800"
+                              : "bg-slate-200 text-slate-700"
+                          }`}
+                        >
+                          {item.rank}
+                        </span>
+                        <span className="truncate text-xs font-semibold text-slate-800">
+                          {item.displayName}
+                        </span>
+                      </div>
+
+                      <div className="mt-2 flex items-baseline justify-between gap-2">
+                        <span className="text-xs font-bold tabular-nums text-teal-800">
+                          {formatNumberID(item.value)}
+                        </span>
+                        <span className="text-[10px] font-medium tabular-nums text-slate-500">
+                          {item.sharePct !== null
+                            ? `${item.sharePct.toFixed(1).replace(".", ",")}%`
+                            : "—"}
+                        </span>
+                      </div>
+
+                      <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-200">
+                        <div
+                          className="h-full rounded-full bg-teal-600"
+                          style={{ width: `${Math.max(barPct, 2)}%` }}
+                        />
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Tables Section */}
@@ -573,7 +1041,8 @@ export default function ProduksiSection({
               </h3>
             </div>
             <p className="mt-0.5 text-xs text-slate-500">
-              Sumber utama: Sipedas • Satuan: kuintal • Bagian kosong mengikuti kondisi spreadsheet
+              Sumber utama: Sipedas • Satuan: kuintal • Bagian kosong mengikuti
+              kondisi spreadsheet
             </p>
           </div>
 
@@ -651,12 +1120,19 @@ export default function ProduksiSection({
                   const total = getSum(row.values);
                   const avg = getAverage(row.values);
                   const hasAny = total !== null;
+                  const isBeras = row.commodityId === "beras";
+                  const hideBerasMonthly = isBeras && hasAny && !editMode;
 
                   return (
                     <tr
                       key={row.commodityId}
                       onClick={() => {
-                        if (!editMode) setMapCommodityId(row.commodityId);
+                        if (!editMode) {
+                          setMapCommodityId(row.commodityId);
+                          if (row.commodityId === "beras" && mapMode !== "harga") {
+                            setMapPeriod("total2026");
+                          }
+                        }
                       }}
                       className={`transition-colors hover:bg-teal-50/30 ${
                         !editMode ? "cursor-pointer" : ""
@@ -678,48 +1154,69 @@ export default function ProduksiSection({
                       <td className="px-2.5 py-2.5 text-slate-500">
                         {row.unit || <span className="text-slate-300">—</span>}
                       </td>
-                      {MONTH_KEYS.map((mk) => {
-                        const val = row.values[mk];
-                        return (
-                          <td
-                            key={mk}
-                            className={`px-2.5 py-2.5 text-right tabular-nums ${
-                              val === null
-                                ? "text-slate-300"
-                                : "text-slate-700"
-                            }`}
-                          >
-                            {editMode ? (
-                              <input
-                                type="text"
-                                defaultValue={val ?? ""}
-                                placeholder="—"
-                                onBlur={(e) => {
-                                  const parsed = parseLocalizedNumber(
-                                    e.target.value
-                                  );
-                                  onUpdateCell(
-                                    activeRegion.regionId,
-                                    row.commodityId,
-                                    mk,
-                                    parsed
-                                  );
-                                }}
-                                className="w-16 rounded border border-slate-200 bg-white px-1.5 py-0.5 text-right text-xs text-slate-800 focus:border-teal-600 focus:outline-none"
-                              />
-                            ) : val !== null ? (
-                              formatNumberID(val)
-                            ) : (
-                              "—"
-                            )}
-                          </td>
-                        );
-                      })}
+
+                      {hideBerasMonthly ? (
+                        <td
+                          colSpan={12}
+                          className="bg-slate-50/70 px-3 py-2.5 text-center"
+                        >
+                          <span className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200/80 bg-white px-3 py-1 text-[11px] font-medium text-slate-600">
+                            <Info className="h-3.5 w-3.5 shrink-0 text-teal-600" />
+                            <span>
+                              {row.note &&
+                              !row.note
+                                .toLowerCase()
+                                .includes("belum tersedia")
+                                ? row.note
+                                : "data berasal dari BRS Padi, merupakan total produksi beras dari bulan Januari hingga September 2026 dalam ton"}
+                            </span>
+                          </span>
+                        </td>
+                      ) : (
+                        MONTH_KEYS.map((mk) => {
+                          const val = row.values[mk];
+                          return (
+                            <td
+                              key={mk}
+                              className={`px-2.5 py-2.5 text-right tabular-nums ${
+                                val === null
+                                  ? "text-slate-300"
+                                  : "text-slate-700"
+                              }`}
+                            >
+                              {editMode ? (
+                                <input
+                                  type="text"
+                                  defaultValue={val ?? ""}
+                                  placeholder="—"
+                                  onBlur={(e) => {
+                                    const parsed = parseLocalizedNumber(
+                                      e.target.value
+                                    );
+                                    onUpdateCell(
+                                      activeRegion.regionId,
+                                      row.commodityId,
+                                      mk,
+                                      parsed
+                                    );
+                                  }}
+                                  className="w-16 rounded border border-slate-200 bg-white px-1.5 py-0.5 text-right text-xs text-slate-800 focus:border-teal-600 focus:outline-none"
+                                />
+                              ) : val !== null ? (
+                                formatNumberID(val)
+                              ) : (
+                                "—"
+                              )}
+                            </td>
+                          );
+                        })
+                      )}
+
                       <td className="bg-teal-50/40 px-3 py-2.5 text-right font-bold tabular-nums text-teal-900">
                         {total !== null ? (
                           <div>
                             <div>{formatNumberID(total)}</div>
-                            {avg !== null && (
+                            {!isBeras && avg !== null && (
                               <div className="text-[10px] font-normal text-teal-700/80">
                                 ø {formatNumberID(avg)}/bln
                               </div>
@@ -730,7 +1227,11 @@ export default function ProduksiSection({
                         )}
                       </td>
                       <td className="max-w-[260px] px-3 py-2.5">
-                        {row.note ? (
+                        {isBeras && hasAny ? (
+                          <span className="rounded-md bg-teal-50 px-2 py-0.5 text-[11px] font-medium text-teal-700">
+                            BPS
+                          </span>
+                        ) : row.note ? (
                           <span className="inline-block rounded-lg bg-amber-50 px-2 py-1 text-[11px] leading-snug text-amber-800">
                             {row.note}
                           </span>
@@ -777,6 +1278,9 @@ export default function ProduksiSection({
                   );
                   const total = row ? getSum(row.values) : null;
                   const isSel = reg.regionId === selectedRegionId;
+                  const hideBerasMatrixMonthly =
+                    mapCommodityId === "beras" && total !== null;
+
                   return (
                     <tr
                       key={reg.regionId}
@@ -788,21 +1292,31 @@ export default function ProduksiSection({
                       <td className="sticky left-0 z-10 bg-white px-3 py-2.5 font-semibold text-slate-900">
                         <span>{reg.displayName}</span>
                       </td>
-                      {MONTH_KEYS.map((mk) => {
-                        const val = row ? row.values[mk] : null;
-                        return (
-                          <td
-                            key={mk}
-                            className={`px-2.5 py-2.5 text-right tabular-nums ${
-                              val === null
-                                ? "text-slate-300"
-                                : "text-slate-700"
-                            }`}
-                          >
-                            {val !== null ? formatNumberID(val) : "—"}
-                          </td>
-                        );
-                      })}
+                      {hideBerasMatrixMonthly ? (
+                        <td
+                          colSpan={12}
+                          className="bg-slate-50/70 px-3 py-2.5 text-center text-[11px] text-slate-500"
+                        >
+                          Rincian per bulan disembunyikan — hanya menampilkan
+                          total tahunan
+                        </td>
+                      ) : (
+                        MONTH_KEYS.map((mk) => {
+                          const val = row ? row.values[mk] : null;
+                          return (
+                            <td
+                              key={mk}
+                              className={`px-2.5 py-2.5 text-right tabular-nums ${
+                                val === null
+                                  ? "text-slate-300"
+                                  : "text-slate-700"
+                              }`}
+                            >
+                              {val !== null ? formatNumberID(val) : "—"}
+                            </td>
+                          );
+                        })
+                      )}
                       <td className="bg-teal-50/40 px-3 py-2.5 text-right font-bold tabular-nums text-teal-900">
                         {total !== null ? formatNumberID(total) : "—"}
                       </td>

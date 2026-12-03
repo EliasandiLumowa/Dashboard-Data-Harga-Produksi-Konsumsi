@@ -212,6 +212,10 @@ function applyRowsToBlock(
         }
       }
     }
+    
+    if (commodityId === "beras" && getSum(targetRow.values) !== null) {
+      targetRow.source = "BPS";
+    }
   }
 }
 
