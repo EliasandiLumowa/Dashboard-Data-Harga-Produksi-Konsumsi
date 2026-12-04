@@ -482,7 +482,7 @@ export default function DashboardClient() {
                               : "bg-slate-200 text-slate-700"
                           }`}
                         >
-                          {tab.badge}
+                          {/* {tab.badge} */}
                         </span>
                       </div>
                       <div

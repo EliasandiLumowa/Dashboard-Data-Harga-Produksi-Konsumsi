@@ -63,12 +63,12 @@ export default function KonsumsiSection({
               Data Konsumsi 10 Komoditas Pendorong Inflasi — Sulawesi Utara
             </h2>
             <p className="max-w-2xl text-xs leading-relaxed text-slate-600">
-              Struktur tabel Konsumsi telah disiapkan sesuai format Excel ({sourcesCount}/10 komoditas tercatat bersumber dari{" "}
-              <span className="font-semibold text-slate-800">BPS</span>). Saat data konsumsi dilengkapi di Excel, unggah kembali file tersebut atau aktifkan mode edit untuk mengisi angka secara langsung.
+              ({sourcesCount}/10 komoditas tercatat bersumber dari{" "}
+              <span className="font-semibold text-slate-800">BPS</span>)            
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          {/* <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={onOpenUpload}
@@ -89,11 +89,11 @@ export default function KonsumsiSection({
               <Edit3 className="h-3.5 w-3.5" />
               {editMode ? "Selesai Edit Cepat" : "Isi Data Langsung"}
             </button>
-          </div>
+          </div> */}
         </div>
 
         {/* Progress Bar */}
-        <div className="mt-4">
+        {/* <div className="mt-4">
           <div className="mb-1 flex items-center justify-between text-[11px] font-medium text-slate-500">
             <span>Kelengkapan Sel Bulanan (Jan–Des)</span>
             <span className="tabular-nums text-slate-700">
@@ -106,7 +106,7 @@ export default function KonsumsiSection({
               style={{ width: `${Math.max(completeness.pct, 2)}%` }}
             />
           </div>
-        </div>
+        </div> */}
       </div>
 
       {/* Main Consumption Table */}
@@ -119,14 +119,9 @@ export default function KonsumsiSection({
                 Tabel Data Konsumsi — Provinsi Sulawesi Utara (2026)
               </h3>
               <p className="text-xs text-slate-500">
-                Periode Januari – Desember 2026 • Siap menerima pembaruan Excel atau input manual
+                Periode Januari – Desember 2026
               </p>
             </div>
-          </div>
-
-          <div className="inline-flex items-center gap-1.5 rounded-xl bg-slate-100 px-3 py-1.5 text-[11px] font-medium text-slate-600">
-            <FileSpreadsheet className="h-3.5 w-3.5 text-indigo-600" />
-            Sheet: <span className="font-semibold text-slate-800">Konsumsi</span>
           </div>
         </div>
 

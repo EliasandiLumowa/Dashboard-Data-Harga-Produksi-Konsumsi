@@ -36,6 +36,7 @@ import {
 import {
   AVAILABLE_YEARS,
   BASE_DATA_YEAR,
+  formatNumberID,
   formatPercent,
   formatRupiah,
   getAverage,
@@ -43,6 +44,7 @@ import {
   getLatestValue,
   getMinMax,
   getRowValuesByYear,
+  getSum,
   parseLocalizedNumber,
 } from "../lib/pkh-utils";
 
@@ -58,6 +60,23 @@ const SERIES_COLORS = [
   "#0d9488", // teal
   "#ea580c", // orange
 ];
+
+type ChartMode =
+  | "semua"
+  | "produksi-konsumsi"
+  | "harga-konsumsi"
+  | "harga-produksi"
+  | "komoditas"
+  | "wilayah";
+
+function formatMomTwoDecimals(value: number): string {
+  const normalized = Math.abs(value) < 0.005 ? 0 : value;
+  const sign = normalized > 0 ? "+" : "";
+  return `${sign}${normalized.toLocaleString("id-ID", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}%`;
+}
 
 interface HargaSectionProps {
   dataset: PkhDataset;
@@ -88,6 +107,7 @@ export default function HargaSection({
     onYearChange?.(year);
   };
 
+  // 5 Wilayah: 1 Provinsi + 4 Kab/Kota
   const allRegions: RegionBlock[] = useMemo(
     () => [dataset.harga.provinsi, ...dataset.harga.kabkot],
     [dataset]
@@ -96,19 +116,29 @@ export default function HargaSection({
   const [selectedRegionId, setSelectedRegionId] = useState<string>(
     dataset.harga.provinsi.regionId
   );
-  const [chartMode, setChartMode] = useState<"komoditas" | "wilayah">(
-    "komoditas"
-  );
+  const [chartMode, setChartMode] = useState<ChartMode>("komoditas");
   const [selectedCommodityIds, setSelectedCommodityIds] = useState<string[]>([
     "cabai-rawit",
     "cabai-merah",
     "bawang-merah",
     "tomat",
     "bawang-putih",
-    "daun-bawang"
+    "daun-bawang",
   ]);
   const [compareCommodityId, setCompareCommodityId] =
     useState<string>("cabai-rawit");
+
+  // Filter indikator untuk mode "Semua"
+  const [allSeriesVisibility, setAllSeriesVisibility] = useState<{
+    harga: boolean;
+    produksi: boolean;
+    konsumsi: boolean;
+  }>({
+    harga: true,
+    produksi: true,
+    konsumsi: true,
+  });
+
   const [searchQuery, setSearchQuery] = useState("");
   const [sortBy, setSortBy] = useState<"no" | "latest" | "mom">("no");
 
@@ -200,7 +230,7 @@ export default function HargaSection({
     });
   }, [activeRegion, selectedCommodityIds, activeYear]);
 
-  // Cross-region comparison line chart data for 1 commodity
+  // Cross-region comparison line chart data for 1 commodity (5 Wilayah)
   const regionCompareChartData = useMemo(() => {
     return MONTH_KEYS.map((mk) => {
       const point: Record<string, string | number | null> = {
@@ -232,6 +262,110 @@ export default function HargaSection({
       };
     });
   }, [allRegions, compareCommodityId, activeYear]);
+
+  // Daftar komoditas aktif untuk mode perbandingan lintas indikator
+  const activeComparisonCommodities = useMemo(() => {
+    const matched = activeRegion.rows
+      .map((row, idx) => ({
+        row,
+        color: SERIES_COLORS[idx % SERIES_COLORS.length],
+      }))
+      .filter((item) => selectedCommodityIds.includes(item.row.commodityId));
+
+    if (matched.length > 0) return matched;
+    return [
+      {
+        row: activeRegion.rows[0],
+        color: SERIES_COLORS[0],
+      },
+    ];
+  }, [activeRegion.rows, selectedCommodityIds]);
+
+  // Data gabungan lintas indikator (Harga, Produksi, & Konsumsi Tahunan ÷ 12) mendukung multi-komoditas
+  const crossIndicatorComparison = useMemo(() => {
+    const prodBlock =
+      activeRegion.level === "provinsi"
+        ? dataset.produksi.provinsi
+        : dataset.produksi.kabkot.find(
+            (r) => r.regionId === activeRegion.regionId
+          );
+
+    const perCommodityStats = new Map<
+      string,
+      {
+        commodityName: string;
+        hargaUnit: string;
+        prodUnit: string;
+        consUnit: string;
+        avgHarga: number | null;
+        totalProduksi: number | null;
+        consAnnualTotal: number | null;
+        consMonthlyAdjusted: number | null;
+      }
+    >();
+
+    activeComparisonCommodities.forEach(({ row }) => {
+      const hargaVals = getRowValuesByYear(row, activeYear);
+      const prodRow = prodBlock?.rows.find(
+        (r) => r.commodityId === row.commodityId
+      );
+      const prodVals = prodRow ? getRowValuesByYear(prodRow, activeYear) : null;
+
+      const consRow = dataset.konsumsi.provinsi.rows.find(
+        (r) => r.commodityId === row.commodityId
+      );
+      const consVals = consRow ? getRowValuesByYear(consRow, activeYear) : null;
+      const consAnnualTotal = consVals ? getSum(consVals) : null;
+      const consMonthlyAdjusted =
+        consAnnualTotal !== null ? consAnnualTotal / 12 : null;
+
+      perCommodityStats.set(row.commodityId, {
+        commodityName: row.commodityName,
+        hargaUnit: row.unit || "Rp/Kg",
+        prodUnit: prodRow?.unit || "kuintal",
+        consUnit: consRow?.unit || "Kg/Kapita",
+        avgHarga: getAverage(hargaVals),
+        totalProduksi: prodVals ? getSum(prodVals) : null,
+        consAnnualTotal,
+        consMonthlyAdjusted,
+      });
+    });
+
+    const chartData = MONTH_KEYS.map((mk) => {
+      const point: Record<string, string | number | null> = {
+        month: MONTH_LABELS[mk],
+      };
+
+      activeComparisonCommodities.forEach(({ row }) => {
+        const hargaVals = getRowValuesByYear(row, activeYear);
+        const prodRow = prodBlock?.rows.find(
+          (r) => r.commodityId === row.commodityId
+        );
+        const prodVals = prodRow
+          ? getRowValuesByYear(prodRow, activeYear)
+          : null;
+        const stats = perCommodityStats.get(row.commodityId);
+
+        point[`${row.commodityId}__harga`] = hargaVals[mk];
+        point[`${row.commodityId}__produksi`] = prodVals ? prodVals[mk] : null;
+        point[`${row.commodityId}__konsumsi`] =
+          stats?.consMonthlyAdjusted ?? null;
+      });
+
+      return point;
+    });
+
+    const firstCommodityId = activeComparisonCommodities[0]?.row.commodityId;
+    const primaryStat = firstCommodityId
+      ? perCommodityStats.get(firstCommodityId)
+      : undefined;
+
+    return {
+      chartData,
+      perCommodityStats,
+      primaryStat,
+    };
+  }, [activeRegion, activeComparisonCommodities, activeYear, dataset]);
 
   const filteredRows = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -278,9 +412,141 @@ export default function HargaSection({
     }
   };
 
+  const toggleAllSeries = (key: "harga" | "produksi" | "konsumsi") => {
+    setAllSeriesVisibility((prev) => {
+      const next = { ...prev, [key]: !prev[key] };
+      if (!next.harga && !next.produksi && !next.konsumsi) {
+        return prev;
+      }
+      return next;
+    });
+  };
+
   const compareCommodityName =
     activeRegion.rows.find((r) => r.commodityId === compareCommodityId)
       ?.commodityName ?? "Cabai Rawit";
+
+  const isCrossComparisonMode =
+    chartMode === "semua" ||
+    chartMode === "produksi-konsumsi" ||
+    chartMode === "harga-konsumsi" ||
+    chartMode === "harga-produksi";
+
+  const isSingleComparisonCommodity = activeComparisonCommodities.length === 1;
+  const activeCommodityTitleLabel = isSingleComparisonCommodity
+    ? activeComparisonCommodities[0].row.commodityName
+    : `${activeComparisonCommodities.length} Komoditas`;
+
+  const chartTitle = useMemo(() => {
+    if (chartMode === "semua") {
+      return `Perbandingan Semua Indikator: Harga, Produksi & Konsumsi (${activeCommodityTitleLabel}) — Tahun ${activeYear}`;
+    }
+    if (chartMode === "produksi-konsumsi") {
+      return `Perbandingan Produksi & Konsumsi (${activeCommodityTitleLabel}) — Tahun ${activeYear}`;
+    }
+    if (chartMode === "harga-konsumsi") {
+      return `Perbandingan Harga & Konsumsi (${activeCommodityTitleLabel}) — Tahun ${activeYear}`;
+    }
+    if (chartMode === "harga-produksi") {
+      return `Perbandingan Harga & Produksi (${activeCommodityTitleLabel}) — Tahun ${activeYear}`;
+    }
+    return `Grafik Pergerakan Harga Komoditas (Rp/Kg) — Tahun ${activeYear}`;
+  }, [chartMode, activeCommodityTitleLabel, activeYear]);
+
+  const chartSubtitle = useMemo(() => {
+    const hUnit = crossIndicatorComparison.primaryStat?.hargaUnit || "Rp/Kg";
+    const pUnit = crossIndicatorComparison.primaryStat?.prodUnit || "kuintal";
+
+    if (chartMode === "semua") {
+      return `Wilayah ${activeRegion.displayName} • Harga (${hUnit}), Produksi (${pUnit}), & Konsumsi Prov. Sulut (Tahunan ÷ 12)`;
+    }
+    if (chartMode === "produksi-konsumsi") {
+      return `Wilayah Produksi: ${activeRegion.displayName} (${pUnit}) vs Konsumsi Prov. Sulut (Tahunan ÷ 12)`;
+    }
+    if (chartMode === "harga-konsumsi") {
+      return `Wilayah Harga: ${activeRegion.displayName} (${hUnit}) vs Konsumsi Prov. Sulut (Tahunan ÷ 12)`;
+    }
+    if (chartMode === "harga-produksi") {
+      return `Perbandingan Harga (${hUnit}) & Produksi (${pUnit}) pada ${activeRegion.displayName} (1 Provinsi + 4 Kab/Kota)`;
+    }
+    if (chartMode === "wilayah") {
+      return `Membandingkan Provinsi dan 4 Kab/Kota tahun ${activeYear} untuk komoditas ${compareCommodityName}`;
+    }
+    return `Menampilkan tren bulanan tahun ${activeYear} pada ${activeRegion.displayName}`;
+  }, [
+    chartMode,
+    activeRegion.displayName,
+    activeYear,
+    compareCommodityName,
+    crossIndicatorComparison.primaryStat,
+  ]);
+
+  const showHargaLine =
+    chartMode === "harga-produksi" ||
+    chartMode === "harga-konsumsi" ||
+    (chartMode === "semua" && allSeriesVisibility.harga);
+
+  const showProduksiLine =
+    chartMode === "harga-produksi" ||
+    chartMode === "produksi-konsumsi" ||
+    (chartMode === "semua" && allSeriesVisibility.produksi);
+
+  const showKonsumsiLine =
+    chartMode === "harga-konsumsi" ||
+    chartMode === "produksi-konsumsi" ||
+    (chartMode === "semua" && allSeriesVisibility.konsumsi);
+
+  const renderCommodityFilterBar = () => (
+    <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+      <div className="flex flex-wrap gap-1.5">
+        {activeRegion.rows.map((row, idx) => {
+          const selected = selectedCommodityIds.includes(row.commodityId);
+          const color = SERIES_COLORS[idx % SERIES_COLORS.length];
+          return (
+            <button
+              key={row.commodityId}
+              type="button"
+              onClick={() => toggleCommodityInChart(row.commodityId)}
+              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition ${
+                selected
+                  ? "border-slate-300 bg-slate-900 text-white"
+                  : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+              }`}
+            >
+              <span
+                className="h-2 w-2 rounded-full"
+                style={{ backgroundColor: color }}
+              />
+              {row.commodityName}
+            </button>
+          );
+        })}
+      </div>
+      <div className="flex items-center gap-1.5">
+        <button
+          type="button"
+          onClick={() => applyPreset("volatil")}
+          className="rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
+        >
+          Hortikultura
+        </button>
+        <button
+          type="button"
+          onClick={() => applyPreset("ikan")}
+          className="rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
+        >
+          Ikan &amp; Beras
+        </button>
+        <button
+          type="button"
+          onClick={() => applyPreset("semua")}
+          className="rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
+        >
+          Semua (10)
+        </button>
+      </div>
+    </div>
+  );
 
   return (
     <div className="space-y-6">
@@ -487,101 +753,92 @@ export default function HargaSection({
 
       {/* Charts Card */}
       <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6">
-        <div className="flex flex-col gap-4 border-b border-slate-100 pb-4 lg:flex-row lg:items-center lg:justify-between">
+        <div className="flex flex-col gap-4 border-b border-slate-100 pb-4 xl:flex-row xl:items-center xl:justify-between">
           <div>
             <div className="flex items-center gap-2">
               <TrendingUp className="h-4 w-4 text-blue-600" />
               <h3 className="text-base font-bold text-slate-900">
-                Grafik Pergerakan Harga Komoditas (Rp/Kg) — Tahun {activeYear}
+                {chartTitle}
               </h3>
             </div>
-            <p className="mt-0.5 text-xs text-slate-500">
-              {chartMode === "komoditas"
-                ? `Menampilkan tren bulanan tahun ${activeYear} pada ${activeRegion.displayName}`
-                : `Membandingkan Provinsi dan 4 Kab/Kota tahun ${activeYear} untuk komoditas ${compareCommodityName}`}
-            </p>
+            <p className="mt-0.5 text-xs text-slate-500">{chartSubtitle}</p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="inline-flex rounded-xl bg-slate-100 p-1">
-              <button
-                type="button"
-                onClick={() => setChartMode("komoditas")}
-                className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
-                  chartMode === "komoditas"
-                    ? "bg-white text-slate-900 shadow-sm"
-                    : "text-slate-600 hover:text-slate-900"
-                }`}
-              >
-                Tren Komoditas
-              </button>
-              <button
-                type="button"
-                onClick={() => setChartMode("wilayah")}
-                className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
-                  chartMode === "wilayah"
-                    ? "bg-white text-slate-900 shadow-sm"
-                    : "text-slate-600 hover:text-slate-900"
-                }`}
-              >
-                Bandingkan 5 Wilayah
-              </button>
-            </div>
+          {/* Filter Mode Grafik */}
+          <div className="flex flex-wrap items-center gap-1.5 rounded-xl bg-slate-100 p-1">
+            <button
+              type="button"
+              onClick={() => setChartMode("semua")}
+              className={`rounded-lg px-2.5 py-1.5 text-xs font-semibold transition ${
+                chartMode === "semua"
+                  ? "bg-cyan-600 text-white shadow-sm"
+                  : "text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              Semua
+            </button>
+            <button
+              type="button"
+              onClick={() => setChartMode("produksi-konsumsi")}
+              className={`rounded-lg px-2.5 py-1.5 text-xs font-semibold transition ${
+                chartMode === "produksi-konsumsi"
+                  ? "bg-emerald-600 text-white shadow-sm"
+                  : "text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              Produksi &amp; Konsumsi
+            </button>
+            <button
+              type="button"
+              onClick={() => setChartMode("harga-konsumsi")}
+              className={`rounded-lg px-2.5 py-1.5 text-xs font-semibold transition ${
+                chartMode === "harga-konsumsi"
+                  ? "bg-amber-500 text-white shadow-sm"
+                  : "text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              Harga &amp; Konsumsi
+            </button>
+            <button
+              type="button"
+              onClick={() => setChartMode("harga-produksi")}
+              className={`rounded-lg px-2.5 py-1.5 text-xs font-semibold transition ${
+                chartMode === "harga-produksi"
+                  ? "bg-rose-600 text-white shadow-sm"
+                  : "text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              Harga &amp; Produksi
+            </button>
+            <button
+              type="button"
+              onClick={() => setChartMode("komoditas")}
+              className={`rounded-lg px-2.5 py-1.5 text-xs font-semibold transition ${
+                chartMode === "komoditas"
+                  ? "bg-white text-slate-900 shadow-sm"
+                  : "text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              Tren Komoditas
+            </button>
+            <button
+              type="button"
+              onClick={() => setChartMode("wilayah")}
+              className={`rounded-lg px-2.5 py-1.5 text-xs font-semibold transition ${
+                chartMode === "wilayah"
+                  ? "bg-white text-slate-900 shadow-sm"
+                  : "text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              Bandingkan 5 Wilayah
+            </button>
           </div>
         </div>
 
-        {/* Chart Controls */}
+        {/* Chart Top Controls */}
         {chartMode === "komoditas" ? (
-          <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap gap-1.5">
-              {activeRegion.rows.map((row, idx) => {
-                const selected = selectedCommodityIds.includes(row.commodityId);
-                const color = SERIES_COLORS[idx % SERIES_COLORS.length];
-                return (
-                  <button
-                    key={row.commodityId}
-                    type="button"
-                    onClick={() => toggleCommodityInChart(row.commodityId)}
-                    className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition ${
-                      selected
-                        ? "border-slate-300 bg-slate-900 text-white"
-                        : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
-                    }`}
-                  >
-                    <span
-                      className="h-2 w-2 rounded-full"
-                      style={{ backgroundColor: color }}
-                    />
-                    {row.commodityName}
-                  </button>
-                );
-              })}
-            </div>
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => applyPreset("volatil")}
-                className="rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
-              >
-                Hortikultura
-              </button>
-              <button
-                type="button"
-                onClick={() => applyPreset("ikan")}
-                className="rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
-              >
-                Ikan & Beras
-              </button>
-              <button
-                type="button"
-                onClick={() => applyPreset("semua")}
-                className="rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
-              >
-                Semua (10)
-              </button>
-            </div>
-          </div>
-        ) : (
+          renderCommodityFilterBar()
+        ) : chartMode === "wilayah" ? (
           <div className="mt-4 flex flex-wrap items-center gap-2">
             <span className="text-xs font-medium text-slate-600">
               Pilih Komoditas Pembanding:
@@ -598,10 +855,335 @@ export default function HargaSection({
               ))}
             </select>
           </div>
+        ) : (
+          /* Controls Atas untuk Mode Perbandingan Lintas Indikator */
+          <div className="mt-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              {/* Pilih Wilayah (4 Kab/Kota + 1 Provinsi) */}
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-xs font-semibold text-slate-600">
+                  Wilayah:
+                </span>
+                {allRegions.map((reg) => {
+                  const active = reg.regionId === selectedRegionId;
+                  const shortLabel =
+                    reg.level === "provinsi"
+                      ? "Prov. Sulut"
+                      : reg.displayName
+                          .replace("Kabupaten ", "Kab. ")
+                          .replace("Kota ", "Kota ");
+                  return (
+                    <button
+                      key={reg.regionId}
+                      type="button"
+                      onClick={() => setSelectedRegionId(reg.regionId)}
+                      className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium transition ${
+                        active
+                          ? "border-slate-900 bg-slate-900 text-white"
+                          : "border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100"
+                      }`}
+                    >
+                      {shortLabel}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Filter Indikator Khusus Mode "Semua" */}
+              {chartMode === "semua" && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] font-semibold text-slate-500">
+                    Filter Indikator:
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => toggleAllSeries("harga")}
+                    className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition ${
+                      allSeriesVisibility.harga
+                        ? "border-blue-200 bg-blue-50 text-blue-800"
+                        : "border-slate-200 bg-white text-slate-400"
+                    }`}
+                  >
+                    <span className="h-2 w-2 rounded-full bg-blue-600" />
+                    Harga
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => toggleAllSeries("produksi")}
+                    className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition ${
+                      allSeriesVisibility.produksi
+                        ? "border-teal-200 bg-teal-50 text-teal-800"
+                        : "border-slate-200 bg-white text-slate-400"
+                    }`}
+                  >
+                    <span className="h-2 w-2 rounded-full bg-teal-600" />
+                    Produksi
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => toggleAllSeries("konsumsi")}
+                    className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition ${
+                      allSeriesVisibility.konsumsi
+                        ? "border-violet-200 bg-violet-50 text-violet-800"
+                        : "border-slate-200 bg-white text-slate-400"
+                    }`}
+                  >
+                    <span className="h-2 w-2 rounded-full bg-violet-600" />
+                    Konsumsi (÷12)
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Ringkasan Cepat Indikator & Catatan Konsumsi ÷ 12 */}
+            {isSingleComparisonCommodity &&
+            crossIndicatorComparison.primaryStat ? (
+              <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                {showHargaLine && (
+                  <span className="rounded-lg border border-blue-100 bg-blue-50/70 px-2.5 py-1 font-medium text-blue-900">
+                    Rata-rata Harga:{" "}
+                    <strong>
+                      {crossIndicatorComparison.primaryStat.avgHarga !== null
+                        ? formatRupiah(
+                            crossIndicatorComparison.primaryStat.avgHarga
+                          )
+                        : "Belum tersedia"}
+                    </strong>
+                  </span>
+                )}
+                {showProduksiLine && (
+                  <span className="rounded-lg border border-teal-100 bg-teal-50/70 px-2.5 py-1 font-medium text-teal-900">
+                    Total Produksi:{" "}
+                    <strong>
+                      {crossIndicatorComparison.primaryStat.totalProduksi !==
+                      null
+                        ? `${formatNumberID(
+                            crossIndicatorComparison.primaryStat.totalProduksi
+                          )} ${crossIndicatorComparison.primaryStat.prodUnit}`
+                        : "Belum tersedia"}
+                    </strong>
+                  </span>
+                )}
+                {showKonsumsiLine && (
+                  <span className="rounded-lg border border-violet-100 bg-violet-50/70 px-2.5 py-1 font-medium text-violet-900">
+                    Konsumsi Prov. Sulut:{" "}
+                    <strong>
+                      {crossIndicatorComparison.primaryStat.consAnnualTotal !==
+                        null &&
+                      crossIndicatorComparison.primaryStat
+                        .consMonthlyAdjusted !== null
+                        ? `${formatNumberID(
+                            crossIndicatorComparison.primaryStat.consAnnualTotal
+                          )} ${
+                            crossIndicatorComparison.primaryStat.consUnit
+                          }/thn → ${formatNumberID(
+                            crossIndicatorComparison.primaryStat
+                              .consMonthlyAdjusted
+                          )} ${
+                            crossIndicatorComparison.primaryStat.consUnit
+                          }/bln (÷12)`
+                        : "Belum tersedia (Tahunan ÷ 12)"}
+                    </strong>
+                  </span>
+                )}
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-600">
+                <span className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 font-medium">
+                  Menampilkan{" "}
+                  <strong>{activeComparisonCommodities.length} komoditas</strong>{" "}
+                  sekaligus • Gunakan filter komoditas di bawah grafik untuk
+                  memilih atau mengubah kombinasi.
+                </span>
+              </div>
+            )}
+          </div>
         )}
 
         {/* Chart Canvas */}
-        {chartMode === "komoditas" ? (
+        {isCrossComparisonMode ? (
+          <>
+            <div className="mt-4 h-[350px] w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <LineChart
+                  data={crossIndicatorComparison.chartData}
+                  margin={{ top: 10, right: 20, left: 10, bottom: 5 }}
+                >
+                  <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                  <XAxis
+                    dataKey="month"
+                    tick={{ fontSize: 12, fill: "#64748b" }}
+                    axisLine={{ stroke: "#cbd5e1" }}
+                  />
+
+                  {/* Left Y-Axis: Harga */}
+                  <YAxis
+                    yAxisId="harga"
+                    orientation="left"
+                    hide={!showHargaLine}
+                    tick={{ fontSize: 11, fill: "#2563eb" }}
+                    axisLine={{ stroke: "#93c5fd" }}
+                    tickFormatter={(v) => `${Math.round(Number(v) / 1000)}rb`}
+                  />
+
+                  {/* Right / Left Y-Axis: Produksi */}
+                  <YAxis
+                    yAxisId="produksi"
+                    orientation={showHargaLine ? "right" : "left"}
+                    hide={!showProduksiLine}
+                    tick={{ fontSize: 11, fill: "#0d9488" }}
+                    axisLine={{ stroke: "#5eead4" }}
+                    tickFormatter={(v) =>
+                      Number(v) >= 1000
+                        ? `${(Number(v) / 1000).toFixed(1).replace(".", ",")}rb`
+                        : formatNumberID(Number(v))
+                    }
+                  />
+
+                  {/* Right Y-Axis: Konsumsi (Tahunan ÷ 12) */}
+                  <YAxis
+                    yAxisId="konsumsi"
+                    orientation="right"
+                    hide={!showKonsumsiLine}
+                    tick={{ fontSize: 11, fill: "#7c3aed" }}
+                    axisLine={{ stroke: "#c4b5fd" }}
+                    tickFormatter={(v) => formatNumberID(Number(v))}
+                  />
+
+                  <Tooltip
+                    formatter={(value, name) => {
+                      const numVal =
+                        typeof value === "number" ? value : Number(value);
+                      const [commId, metric] = String(name).split("__");
+                      const stat =
+                        crossIndicatorComparison.perCommodityStats.get(commId);
+                      const commName = stat?.commodityName ?? commId;
+
+                      if (metric === "harga") {
+                        return [
+                          Number.isFinite(numVal) ? formatRupiah(numVal) : "—",
+                          `${commName} — Harga (${stat?.hargaUnit || "Rp/Kg"})`,
+                        ];
+                      }
+                      if (metric === "produksi") {
+                        return [
+                          Number.isFinite(numVal)
+                            ? `${formatNumberID(numVal)} ${
+                                stat?.prodUnit || "kuintal"
+                              }`
+                            : "—",
+                          `${commName} — Produksi`,
+                        ];
+                      }
+                      return [
+                        Number.isFinite(numVal)
+                          ? `${formatNumberID(numVal)} ${
+                              stat?.consUnit || "Kg/Kapita"
+                            }/bln (Tahunan ÷ 12)`
+                          : "—",
+                        `${commName} — Konsumsi`,
+                      ];
+                    }}
+                    contentStyle={{
+                      borderRadius: "12px",
+                      borderColor: "#e2e8f0",
+                      fontSize: "12px",
+                    }}
+                  />
+                  <Legend
+                    formatter={(val) => {
+                      const [commId, metric] = String(val).split("__");
+                      const stat =
+                        crossIndicatorComparison.perCommodityStats.get(commId);
+                      const commName = stat?.commodityName ?? commId;
+
+                      if (isSingleComparisonCommodity) {
+                        if (metric === "harga") {
+                          return `Harga (${stat?.hargaUnit || "Rp/Kg"})`;
+                        }
+                        if (metric === "produksi") {
+                          return `Produksi (${stat?.prodUnit || "kuintal"})`;
+                        }
+                        return `Konsumsi (${
+                          stat?.consUnit || "Kg/Kapita"
+                        } • Tahunan ÷ 12)`;
+                      }
+
+                      if (metric === "harga") return `${commName} (Harga)`;
+                      if (metric === "produksi")
+                        return `${commName} (Produksi)`;
+                      return `${commName} (Konsumsi ÷12)`;
+                    }}
+                    wrapperStyle={{ fontSize: "12px" }}
+                  />
+
+                  {activeComparisonCommodities.map(({ row, color }) => (
+                    <React.Fragment key={row.commodityId}>
+                      {showHargaLine && (
+                        <Line
+                          yAxisId="harga"
+                          type="monotone"
+                          dataKey={`${row.commodityId}__harga`}
+                          name={`${row.commodityId}__harga`}
+                          stroke={
+                            isSingleComparisonCommodity ? "#2563eb" : color
+                          }
+                          strokeWidth={2.4}
+                          dot={{ r: 3 }}
+                          activeDot={{ r: 5 }}
+                          connectNulls={false}
+                        />
+                      )}
+
+                      {showProduksiLine && (
+                        <Line
+                          yAxisId="produksi"
+                          type="monotone"
+                          dataKey={`${row.commodityId}__produksi`}
+                          name={`${row.commodityId}__produksi`}
+                          stroke={
+                            isSingleComparisonCommodity ? "#0d9488" : color
+                          }
+                          strokeDasharray={
+                            isSingleComparisonCommodity ? undefined : "6 3"
+                          }
+                          strokeWidth={2.4}
+                          dot={{ r: 3 }}
+                          activeDot={{ r: 5 }}
+                          connectNulls={false}
+                        />
+                      )}
+
+                      {showKonsumsiLine && (
+                        <Line
+                          yAxisId="konsumsi"
+                          type="monotone"
+                          dataKey={`${row.commodityId}__konsumsi`}
+                          name={`${row.commodityId}__konsumsi`}
+                          stroke={
+                            isSingleComparisonCommodity ? "#7c3aed" : color
+                          }
+                          strokeDasharray={
+                            isSingleComparisonCommodity ? "6 3" : "2 3"
+                          }
+                          strokeWidth={2.4}
+                          dot={{ r: 3 }}
+                          activeDot={{ r: 5 }}
+                          connectNulls={false}
+                        />
+                      )}
+                    </React.Fragment>
+                  ))}
+                </LineChart>
+              </ResponsiveContainer>
+            </div>
+
+            {/* Filter Komoditas & Preset di Area Bawah Grafik */}
+            <div className="border-t border-slate-100 pt-2">
+              {renderCommodityFilterBar()}
+            </div>
+          </>
+        ) : chartMode === "komoditas" ? (
           <div className="mt-4 h-[340px] w-full">
             <ResponsiveContainer width="100%" height="100%">
               <LineChart
@@ -942,7 +1524,7 @@ export default function HargaSection({
                           ) : latest.momPct < 0 ? (
                             <ArrowDownRight className="h-3 w-3" />
                           ) : null}
-                          {formatPercent(latest.momPct)}
+                          {formatMomTwoDecimals(latest.momPct)}
                         </span>
                       )}
                     </td>
