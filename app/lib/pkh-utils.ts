@@ -259,3 +259,42 @@ export function parseLocalizedNumber(raw: unknown): number | null {
   const num = Number(normalized);
   return Number.isFinite(num) ? num : null;
 }
+
+// export function parseLocalizedNumber(raw: unknown): number | null {
+//   if (raw === null || raw === undefined) return null;
+//   if (typeof raw === "number") {
+//     return Number.isFinite(raw) ? raw : null;
+//   }
+//   const str = String(raw).trim();
+//   if (!str || str === "-" || str === "—") return null;
+
+//   const hasComma = str.includes(",");
+//   const hasDot = str.includes(".");
+//   let normalized = str.replace(/\s+/g, "");
+
+//   if (hasComma && hasDot) {
+//     if (normalized.lastIndexOf(",") > normalized.lastIndexOf(".")) {
+//       // Format Indonesia: 1.713.530,25 -> 1713530.25
+//       normalized = normalized.replace(/\./g, "").replace(",", ".");
+//     } else {
+//       // Format US/Sheets: 1,713,530.25 -> 1713530.25
+//       normalized = normalized.replace(/,/g, "");
+//     }
+//   } else if (hasComma) {
+//     if (/^-?\d{1,3}(,\d{3})+$/.test(normalized)) {
+//       // Pemisah ribuan koma dari Google Sheets: 874,235 atau 1,713,530 -> 874235 / 1713530
+//       normalized = normalized.replace(/,/g, "");
+//     } else {
+//       // Desimal koma: 874,24 -> 874.24
+//       normalized = normalized.replace(",", ".");
+//     }
+//   } else if (hasDot) {
+//     if (/^-?\d{1,3}(\.\d{3})+$/.test(normalized)) {
+//       // Pemisah ribuan titik: 1.713.530 -> 1713530
+//       normalized = normalized.replace(/\./g, "");
+//     }
+//   }
+
+//   const num = Number(normalized);
+//   return Number.isFinite(num) ? num : null;
+// }

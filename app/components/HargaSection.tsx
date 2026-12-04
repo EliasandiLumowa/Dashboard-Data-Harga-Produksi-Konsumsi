@@ -281,7 +281,7 @@ export default function HargaSection({
     ];
   }, [activeRegion.rows, selectedCommodityIds]);
 
-  // Data gabungan lintas indikator (Harga, Produksi, & Konsumsi Tahunan ÷ 12) mendukung multi-komoditas
+  // Data gabungan lintas indikator (Harga, Produksi, & Konsumsi sesuai data spreadsheet)
   const crossIndicatorComparison = useMemo(() => {
     const prodBlock =
       activeRegion.level === "provinsi"
@@ -299,8 +299,7 @@ export default function HargaSection({
         consUnit: string;
         avgHarga: number | null;
         totalProduksi: number | null;
-        consAnnualTotal: number | null;
-        consMonthlyAdjusted: number | null;
+        consAnnualValue: number | null;
       }
     >();
 
@@ -315,19 +314,18 @@ export default function HargaSection({
         (r) => r.commodityId === row.commodityId
       );
       const consVals = consRow ? getRowValuesByYear(consRow, activeYear) : null;
-      const consAnnualTotal = consVals ? getSum(consVals) : null;
-      const consMonthlyAdjusted =
-        consAnnualTotal !== null ? consAnnualTotal / 12 : null;
+      const consAnnualValue = consVals
+        ? consVals.mar ?? getAverage(consVals)
+        : null;
 
       perCommodityStats.set(row.commodityId, {
         commodityName: row.commodityName,
         hargaUnit: row.unit || "Rp/Kg",
         prodUnit: prodRow?.unit || "kuintal",
-        consUnit: consRow?.unit || "Kg/Kapita",
+        consUnit: consRow?.unit || "Kg",
         avgHarga: getAverage(hargaVals),
         totalProduksi: prodVals ? getSum(prodVals) : null,
-        consAnnualTotal,
-        consMonthlyAdjusted,
+        consAnnualValue,
       });
     });
 
@@ -344,12 +342,17 @@ export default function HargaSection({
         const prodVals = prodRow
           ? getRowValuesByYear(prodRow, activeYear)
           : null;
-        const stats = perCommodityStats.get(row.commodityId);
+        const consRow = dataset.konsumsi.provinsi.rows.find(
+          (r) => r.commodityId === row.commodityId
+        );
+        const consVals = consRow
+          ? getRowValuesByYear(consRow, activeYear)
+          : null;
 
         point[`${row.commodityId}__harga`] = hargaVals[mk];
         point[`${row.commodityId}__produksi`] = prodVals ? prodVals[mk] : null;
-        point[`${row.commodityId}__konsumsi`] =
-          stats?.consMonthlyAdjusted ?? null;
+        // Gunakan nilai langsung sesuai data spreadsheet
+        point[`${row.commodityId}__konsumsi`] = consVals ? consVals[mk] : null;
       });
 
       return point;
@@ -456,15 +459,16 @@ export default function HargaSection({
   const chartSubtitle = useMemo(() => {
     const hUnit = crossIndicatorComparison.primaryStat?.hargaUnit || "Rp/Kg";
     const pUnit = crossIndicatorComparison.primaryStat?.prodUnit || "kuintal";
+    const cUnit = crossIndicatorComparison.primaryStat?.consUnit || "Kg";
 
     if (chartMode === "semua") {
-      return `Wilayah ${activeRegion.displayName} • Harga (${hUnit}), Produksi (${pUnit}), & Konsumsi Prov. Sulut (Tahunan ÷ 12)`;
+      return `Wilayah ${activeRegion.displayName} • Harga (${hUnit}), Produksi (${pUnit}), & Konsumsi Prov. Sulut (${cUnit}/tahun)`;
     }
     if (chartMode === "produksi-konsumsi") {
-      return `Wilayah Produksi: ${activeRegion.displayName} (${pUnit}) vs Konsumsi Prov. Sulut (Tahunan ÷ 12)`;
+      return `Wilayah Produksi: ${activeRegion.displayName} (${pUnit}) vs Konsumsi Prov. Sulut (${cUnit}/tahun)`;
     }
     if (chartMode === "harga-konsumsi") {
-      return `Wilayah Harga: ${activeRegion.displayName} (${hUnit}) vs Konsumsi Prov. Sulut (Tahunan ÷ 12)`;
+      return `Wilayah Harga: ${activeRegion.displayName} (${hUnit}) vs Konsumsi Prov. Sulut (${cUnit}/tahun)`;
     }
     if (chartMode === "harga-produksi") {
       return `Perbandingan Harga (${hUnit}) & Produksi (${pUnit}) pada ${activeRegion.displayName} (1 Provinsi + 4 Kab/Kota)`;
@@ -929,13 +933,13 @@ export default function HargaSection({
                     }`}
                   >
                     <span className="h-2 w-2 rounded-full bg-violet-600" />
-                    Konsumsi (÷12)
+                    Konsumsi
                   </button>
                 </div>
               )}
             </div>
 
-            {/* Ringkasan Cepat Indikator & Catatan Konsumsi ÷ 12 */}
+            {/* Ringkasan Cepat Indikator */}
             {isSingleComparisonCommodity &&
             crossIndicatorComparison.primaryStat ? (
               <div className="flex flex-wrap items-center gap-2 text-[11px]">
@@ -966,23 +970,14 @@ export default function HargaSection({
                 )}
                 {showKonsumsiLine && (
                   <span className="rounded-lg border border-violet-100 bg-violet-50/70 px-2.5 py-1 font-medium text-violet-900">
-                    Konsumsi Prov. Sulut:{" "}
+                    Konsumsi Prov. Sulut (Tahunan):{" "}
                     <strong>
-                      {crossIndicatorComparison.primaryStat.consAnnualTotal !==
-                        null &&
-                      crossIndicatorComparison.primaryStat
-                        .consMonthlyAdjusted !== null
+                      {crossIndicatorComparison.primaryStat.consAnnualValue !==
+                      null
                         ? `${formatNumberID(
-                            crossIndicatorComparison.primaryStat.consAnnualTotal
-                          )} ${
-                            crossIndicatorComparison.primaryStat.consUnit
-                          }/thn → ${formatNumberID(
-                            crossIndicatorComparison.primaryStat
-                              .consMonthlyAdjusted
-                          )} ${
-                            crossIndicatorComparison.primaryStat.consUnit
-                          }/bln (÷12)`
-                        : "Belum tersedia (Tahunan ÷ 12)"}
+                            crossIndicatorComparison.primaryStat.consAnnualValue
+                          )} ${crossIndicatorComparison.primaryStat.consUnit}`
+                        : "Belum tersedia"}
                     </strong>
                   </span>
                 )}
@@ -1040,14 +1035,22 @@ export default function HargaSection({
                     }
                   />
 
-                  {/* Right Y-Axis: Konsumsi (Tahunan ÷ 12) */}
+                  {/* Right Y-Axis: Konsumsi */}
                   <YAxis
                     yAxisId="konsumsi"
                     orientation="right"
                     hide={!showKonsumsiLine}
                     tick={{ fontSize: 11, fill: "#7c3aed" }}
                     axisLine={{ stroke: "#c4b5fd" }}
-                    tickFormatter={(v) => formatNumberID(Number(v))}
+                    tickFormatter={(v) =>
+                      Number(v) >= 1000000
+                        ? `${(Number(v) / 1000000)
+                            .toFixed(1)
+                            .replace(".", ",")}jt`
+                        : Number(v) >= 1000
+                        ? `${Math.round(Number(v) / 1000)}rb`
+                        : formatNumberID(Number(v))
+                    }
                   />
 
                   <Tooltip
@@ -1077,9 +1080,7 @@ export default function HargaSection({
                       }
                       return [
                         Number.isFinite(numVal)
-                          ? `${formatNumberID(numVal)} ${
-                              stat?.consUnit || "Kg/Kapita"
-                            }/bln (Tahunan ÷ 12)`
+                          ? `${formatNumberID(numVal)} ${stat?.consUnit || "Kg"}`
                           : "—",
                         `${commName} — Konsumsi`,
                       ];
@@ -1104,15 +1105,13 @@ export default function HargaSection({
                         if (metric === "produksi") {
                           return `Produksi (${stat?.prodUnit || "kuintal"})`;
                         }
-                        return `Konsumsi (${
-                          stat?.consUnit || "Kg/Kapita"
-                        } • Tahunan ÷ 12)`;
+                        return `Konsumsi (${stat?.consUnit || "Kg"})`;
                       }
 
                       if (metric === "harga") return `${commName} (Harga)`;
                       if (metric === "produksi")
                         return `${commName} (Produksi)`;
-                      return `${commName} (Konsumsi ÷12)`;
+                      return `${commName} (Konsumsi)`;
                     }}
                     wrapperStyle={{ fontSize: "12px" }}
                   />
